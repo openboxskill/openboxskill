@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from memory.knowledge_index import KnowledgeIndex, knowledge_doc_id
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -137,6 +139,7 @@ class MemoryManager:
         self,
         root: str | Path = "memory/data",
         vector_memory: VectorMemory | None = None,
+        knowledge_index: KnowledgeIndex | None = None,
     ) -> None:
         self.root = Path(root)
         self.knowledge_dir = self.root.parent / "knowledge"
@@ -145,6 +148,7 @@ class MemoryManager:
         self.profile_path = self.root / "user_profile.json"
         self.conversation_path = self.root / "conversations.jsonl"
         self.vector_memory = vector_memory
+        self.knowledge_index = knowledge_index
 
     def save_user_info(self, data: dict[str, Any]) -> dict[str, Any]:
         """Merge user profile fields into local JSON storage."""
@@ -230,7 +234,58 @@ class MemoryManager:
             raise ValueError("Knowledge filename is invalid")
         path = self.knowledge_dir / safe_name
         path.write_text(content, encoding="utf-8")
+        if self.knowledge_index is not None:
+            relative = path.relative_to(self.knowledge_dir).as_posix()
+            try:
+                self.knowledge_index.index_document(
+                    knowledge_doc_id(relative),
+                    self._knowledge_title(content, path.stem),
+                    content,
+                )
+            except Exception:
+                logger.exception(
+                    "Curated knowledge indexing failed; Markdown was preserved"
+                )
         return path
+
+    def delete_knowledge(self, name: str) -> bool:
+        """Delete authoritative Markdown, then best-effort its derived index."""
+        safe_name = Path(name).name
+        if safe_name in {"", ".", ".."}:
+            raise ValueError("Knowledge filename is invalid")
+        path = self.knowledge_dir / safe_name
+        if not path.is_file():
+            return False
+        relative = path.relative_to(self.knowledge_dir).as_posix()
+        path.unlink()
+        if self.knowledge_index is not None:
+            try:
+                self.knowledge_index.delete_document(
+                    knowledge_doc_id(relative)
+                )
+            except Exception:
+                logger.exception(
+                    "Derived knowledge deletion failed; Markdown deletion remains authoritative"
+                )
+        return True
+
+    def knowledge_diagnostics(self) -> dict[str, Any]:
+        """Describe the optional curated index independently from memory."""
+        if self.knowledge_index is None:
+            return {"backend": "lexical", "status": "ready", "enabled": False}
+        try:
+            return {
+                **self.knowledge_index.diagnostics(),
+                "enabled": True,
+            }
+        except Exception as exc:
+            logger.exception("Knowledge index diagnostics failed")
+            return {
+                "backend": "knowledge_index",
+                "status": "degraded",
+                "enabled": True,
+                "error": type(exc).__name__,
+            }
 
     @staticmethod
     def _search_terms(text: str) -> list[str]:
@@ -366,9 +421,20 @@ class MemoryManager:
 
     def shutdown(self, timeout: float = 5.0) -> bool:
         """Give the backend a bounded graceful-shutdown window."""
-        if self.vector_memory is None:
-            return True
-        return self.vector_memory.shutdown(timeout)
+        memory_closed = True
+        if self.vector_memory is not None:
+            try:
+                memory_closed = self.vector_memory.shutdown(timeout)
+            except Exception:
+                logger.exception("Conversation memory shutdown failed")
+                memory_closed = False
+        if self.knowledge_index is not None:
+            try:
+                self.knowledge_index.close()
+            except Exception:
+                logger.exception("Knowledge index close failed")
+                return False
+        return memory_closed
 
     @property
     def backend_name(self) -> str:

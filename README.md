@@ -111,6 +111,7 @@ Bigbox-AI-Agent/
 │   ├── work_agent.py
 │   └── creative_agent.py
 ├── memory/
+│   ├── knowledge_index.py
 │   ├── memory.py
 │   ├── mempalace.py
 │   ├── data/
@@ -210,6 +211,7 @@ Copy-Item .env.example .env
 | `CONTEXT_RECENT_MESSAGES` | 每个 thread 保留的近期消息数，默认 12 | 否 |
 | `CONTEXT_LONG_TERM_LIMIT` | 长期语义记忆最大召回数，默认 5 | 否 |
 | `CONTEXT_KNOWLEDGE_LIMIT` | 本地知识文件最大命中数，默认 3 | 否 |
+| `KNOWLEDGE_VECTOR_ENABLED` | 实验性精选知识向量索引，默认 false | 否 |
 | `AGENT_WORKSPACE` | Work Agent工作区；显式路径优先，默认会从发布目录向上识别源码根 | 否 |
 | `ENABLE_COMMAND_TOOLS` | 启用受控项目命令，默认 true | 否 |
 | `ENABLE_CODEX_TOOL` | 本机存在 Codex CLI 时启用委托工具，默认 true | 否 |
@@ -407,8 +409,10 @@ MemPalace 直接安装在 Bigbox 环境中，也可兼容启用；两者都没�
 默认设置 `MEMPALACE_BACKGROUND_INGEST=true` 后会自动异步调用官方 CLI。无论
 MemPalace 是否可用，本地 JSONL 审计记录都会保留。
 
-`VectorMemory` 协议仍允许未来接入 Qdrant。结构化任务与审计数据未来可迁移到
-PostgreSQL；连接信息已进入 Settings，但 v0.1 不主动连接外部数据库。
+`VectorMemory` 只服务 MemPalace 对话记忆；Qdrant 只能实现独立的
+`KnowledgeIndex`，其内容来自 `memory/knowledge/` Markdown 派生索引。Markdown
+始终是精选知识事实源，且实验开关默认关闭。结构化任务与审计数据未来可迁移到
+PostgreSQL；连接信息已进入 Settings，但当前不主动连接外部数据库。
 
 ## 添加新的 Agent
 

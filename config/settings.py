@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     context_recent_messages: int = Field(default=12, ge=2, le=100)
     context_long_term_limit: int = Field(default=5, ge=0, le=50)
     context_knowledge_limit: int = Field(default=3, ge=0, le=20)
+    knowledge_vector_enabled: bool = False
     memory_backend: Literal["auto", "local", "mempalace"] = "auto"
     mempalace_wing: str = "bigbox-personal"
     mempalace_palace_path: Path | None = None

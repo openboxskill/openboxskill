@@ -9,6 +9,8 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from config.version import APP_VERSION
+
 
 class Settings(BaseSettings):
     """Central configuration loaded from environment variables and `.env`."""
@@ -21,7 +23,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Bigbox-AI-Agent"
-    app_version: str = "0.3.0"
+    app_version: str = APP_VERSION
     llm_provider: Literal["auto", "qwen", "openai", "local"] = "auto"
     qwen_api_key: str | None = None
     qwen_base_url: str = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"

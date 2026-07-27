@@ -138,7 +138,8 @@ Bigbox-AI-Agent/
 └── README.md
 ```
 
-`src/bigbox_agent/` 是首轮原型保留的兼容核心，不参与当前 `main.py` 的 LangGraph 主流程。
+首轮 `bigbox_agent` 原型已移至 `archive/bigbox_agent_v0/`，仅供历史参考，不参与测试、
+打包或当前 `main.py` 的 LangGraph 主流程。
 
 ## 安装
 
@@ -336,6 +337,19 @@ python main.py --once "帮我制定一个AI创业计划"
 
 输出包括 Manager 接单结果、路由信息、执行 Agent、运行模式和最终内容。
 `--once` 不提供交互审批界面，因此风险操作会自动拒绝，不会无限等待。
+
+### 本地发布
+
+发布只允许从干净工作树执行。脚本会依次运行全量测试、Ruff、编译检查、PyInstaller
+打包和真实 `--once` smoke test，然后生成逐文件 SHA-256 清单；它只打印 tag/push
+建议，不会自行发布：
+
+```powershell
+python scripts/build_release.py
+```
+
+产物位于 `release/Bigbox-AI-Agent-<version>/`，校验信息位于同名
+`.MANIFEST.json`。正式 CLI、Web、Desktop 入口统一为根目录 `main.py`。
 
 ## Web Console
 

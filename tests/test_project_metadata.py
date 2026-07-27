@@ -16,14 +16,48 @@ def test_project_supports_python_311() -> None:
     assert project["project"]["requires-python"] == ">=3.11"
 
 
-def test_project_and_runtime_versions_match() -> None:
+def test_project_and_runtime_versions_match(monkeypatch) -> None:
     """Prevent user-visible API metadata from drifting from the package version."""
-    from config.settings import Settings
+    from config import version as version_module
 
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    monkeypatch.setattr(
+        version_module,
+        "version",
+        lambda _package: project["project"]["version"],
+    )
 
-    assert project["project"]["version"] == "0.3.0"
-    assert Settings(_env_file=None).app_version == project["project"]["version"]
+    assert project["project"]["version"] == "0.7.0"
+    assert version_module.get_app_version() == project["project"]["version"]
+
+
+def test_version_falls_back_to_pyproject_when_metadata_is_missing(
+    monkeypatch,
+) -> None:
+    from importlib.metadata import PackageNotFoundError
+
+    from config import version as version_module
+
+    def missing(_package):
+        raise PackageNotFoundError
+
+    monkeypatch.setattr(version_module, "version", missing)
+
+    assert version_module.get_app_version() == "0.7.0"
+
+
+def test_version_has_explicit_last_resort(monkeypatch) -> None:
+    from importlib.metadata import PackageNotFoundError
+
+    from config import version as version_module
+
+    def missing(_package):
+        raise PackageNotFoundError
+
+    monkeypatch.setattr(version_module, "version", missing)
+    monkeypatch.setattr(version_module, "_pyproject_candidates", list)
+
+    assert version_module.get_app_version() == "0+unknown"
 
 
 def test_windows_ci_matches_local_baseline_commands() -> None:

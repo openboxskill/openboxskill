@@ -1,0 +1,69 @@
+"""Release packaging contracts that should fail before a broken handoff."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tomllib
+from pathlib import Path
+
+from scripts import build_release
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_legacy_prototype_is_not_a_formal_package_or_cli() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+    assert "scripts" not in project["project"]
+    assert not list((ROOT / "src" / "bigbox_agent").glob("*.py"))
+    assert (ROOT / "archive" / "bigbox_agent_v0" / "README.md").is_file()
+    assert project["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests"]
+
+
+def test_pyinstaller_artifact_is_versioned_and_bundles_version_source() -> None:
+    spec = (ROOT / "Bigbox-AI-Agent.spec").read_text(encoding="utf-8")
+
+    assert 'artifact_name = f"Bigbox-AI-Agent-{APP_VERSION}"' in spec
+    assert '("pyproject.toml", ".")' in spec
+    assert "name=artifact_name" in spec
+
+
+def test_manifest_records_relative_paths_sizes_and_hashes(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    artifact = tmp_path / "Bigbox-AI-Agent-0.7.0"
+    nested = artifact / "_internal"
+    nested.mkdir(parents=True)
+    payload = b"release-contract"
+    target = nested / "payload.bin"
+    target.write_bytes(payload)
+    monkeypatch.setattr(build_release, "APP_VERSION", "0.7.0")
+
+    manifest = build_release.file_manifest(artifact, "a" * 40)
+
+    assert manifest["schema_version"] == 1
+    assert manifest["artifact"] == artifact.name
+    assert manifest["version"] == "0.7.0"
+    assert manifest["git_sha"] == "a" * 40
+    assert manifest["files"] == [
+        {
+            "path": "_internal/payload.bin",
+            "size": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+    ]
+
+
+def test_written_manifest_is_valid_json(tmp_path: Path, monkeypatch) -> None:
+    artifact = tmp_path / "Bigbox-AI-Agent-0.7.0"
+    artifact.mkdir()
+    (artifact / "app.exe").write_bytes(b"binary")
+    monkeypatch.setattr(build_release, "RELEASE_ROOT", tmp_path)
+
+    path = build_release.write_manifest(artifact, "b" * 40)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+
+    assert path.name == "Bigbox-AI-Agent-0.7.0.MANIFEST.json"
+    assert payload["files"][0]["path"] == "app.exe"

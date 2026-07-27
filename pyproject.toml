@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bigbox-ai-agent"
-version = "0.3.0"
+version = "0.7.0"
 description = "A small, extensible personal multi-agent system."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -39,9 +39,6 @@ openai = ["openai>=1.40.0"]
 remote = ["qrcode[pil]>=8.0,<9.0"]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
-[project.scripts]
-bigbox-agent = "bigbox_agent.cli:main"
-
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -52,3 +49,4 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+exclude = ["archive"]

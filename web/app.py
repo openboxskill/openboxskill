@@ -27,7 +27,7 @@ from ag_ui.core import (
 from ag_ui.encoder import EventEncoder
 from dotenv import set_key
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -41,6 +41,11 @@ from core.graph import AgentGraph, build_graph
 from core.projects import ProjectCatalog
 from core.router import AgentRouter
 from mobile.connector.qwen_asr import transcribe_audio
+from web.auth import (
+    generate_session_token,
+    valid_bearer_token,
+    valid_index_token,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -254,6 +259,8 @@ def create_app(
     settings: Settings | None = None,
     env_path: str | Path = ".env",
     capability_manager: CapabilityManager | None = None,
+    *,
+    auth_token: str | None = None,
 ) -> FastAPI:
     """Create an isolated, testable Web Console application."""
     settings = settings or get_settings()
@@ -284,12 +291,38 @@ def create_app(
         title="Bigbox AI Console",
         version=settings.app_version,
         docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
         redoc_url=None,
         lifespan=lifespan,
     )
     app.state.active_runs = active_runs
     app.state.active_runs_lock = active_runs_lock
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.middleware("http")
+    async def require_local_session_token(request: Request, call_next):
+        if auth_token is None:
+            return await call_next(request)
+        path = request.url.path
+        if path == "/":
+            supplied = request.query_params.get("token")
+            if supplied is not None and not valid_index_token(
+                request,
+                auth_token,
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Missing or invalid local session token"},
+                )
+            return await call_next(request)
+        if not path.startswith("/api/") or path == "/api/health":
+            return await call_next(request)
+        if not valid_bearer_token(request, auth_token):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Missing or invalid local session token"},
+            )
+        return await call_next(request)
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
@@ -1113,4 +1146,10 @@ def create_app(
     return app
 
 
-app = create_app()
+_global_settings = get_settings()
+_global_auth_token = (
+    generate_session_token()
+    if _global_settings.web_auth_enabled
+    else None
+)
+app = create_app(_global_settings, auth_token=_global_auth_token)

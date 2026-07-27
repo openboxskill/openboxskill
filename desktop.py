@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import socket
 import sys
 import threading
@@ -10,7 +11,11 @@ from pathlib import Path
 
 import uvicorn
 
-from web.app import app
+from config.settings import get_settings
+from web.app import app, create_app
+from web.auth import generate_session_token
+
+logger = logging.getLogger(__name__)
 
 
 def _ensure_single_instance() -> None:
@@ -48,10 +53,14 @@ def find_free_port(host: str = "127.0.0.1") -> int:
         return int(listener.getsockname()[1])
 
 
-def start_server(host: str, port: int) -> tuple[uvicorn.Server, threading.Thread]:
+def start_server(
+    host: str,
+    port: int,
+    application=None,
+) -> tuple[uvicorn.Server, threading.Thread]:
     """Start the local FastAPI server in a background thread."""
     config = uvicorn.Config(
-        app,
+        application or app,
         host=host,
         port=port,
         log_level="warning",
@@ -83,7 +92,16 @@ def run_desktop() -> None:
 
     host = "127.0.0.1"
     port = find_free_port(host)
-    server, thread = start_server(host, port)
+    settings = get_settings()
+    auth_token = (
+        generate_session_token()
+        if settings.web_auth_enabled
+        else None
+    )
+    if auth_token is None:
+        logger.warning("Web authentication is disabled")
+    application = create_app(settings, auth_token=auth_token)
+    server, thread = start_server(host, port, application)
     connector_service = None
     try:
         from mobile.connector.service import start_remote_connector
@@ -91,13 +109,18 @@ def run_desktop() -> None:
         connector_service = start_remote_connector(
             f"http://{host}:{port}",
             _connector_config_path(),
+            api_token=auth_token,
         )
     except Exception:  # noqa: BLE001 - remote access must not block local Bigbox
         connector_service = None
     try:
         webview.create_window(
             "Bigbox AI Agent",
-            f"http://{host}:{port}",
+            (
+                f"http://{host}:{port}/?token={auth_token}"
+                if auth_token
+                else f"http://{host}:{port}"
+            ),
             width=1440,
             height=900,
             min_size=(960, 640),

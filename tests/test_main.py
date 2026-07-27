@@ -3,6 +3,7 @@ import time
 from types import SimpleNamespace
 
 import main
+from config.settings import Settings
 from core.approval import ApprovalBroker, ApprovalRequest
 
 
@@ -18,23 +19,27 @@ def test_windowed_web_mode_starts_without_stdout(monkeypatch):
     monkeypatch.setattr(
         main,
         "get_settings",
-        lambda: SimpleNamespace(web_host="127.0.0.1", web_port=8000),
+        lambda: Settings(
+            _env_file=None,
+            llm_provider="local",
+            memory_backend="local",
+            web_host="127.0.0.1",
+            web_port=8000,
+        ),
     )
 
     main.main()
 
     assert sys.stdout is not None
     assert sys.stderr is not None
-    assert calls == [
-        (
-            ("web.app:app",),
-            {
-                "host": "127.0.0.1",
-                "port": 8000,
-                "reload": False,
-            },
-        )
-    ]
+    assert len(calls) == 1
+    assert calls[0][0][0].title == "Bigbox AI Console"
+    assert calls[0][1] == {
+        "host": "127.0.0.1",
+        "port": 8000,
+        "reload": False,
+        "access_log": False,
+    }
 
 
 def test_cli_approval_prompt_defaults_to_deny(monkeypatch):

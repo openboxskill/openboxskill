@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     web_host: str = "127.0.0.1"
     web_port: int = Field(default=8000, ge=1, le=65535)
+    web_auth_enabled: bool = True
 
     @property
     def online_mode(self) -> bool:

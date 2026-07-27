@@ -17,8 +17,10 @@ class BigboxAdapter:
         base_url: str = "http://127.0.0.1:8000",
         *,
         post_json: JsonPost | None = None,
+        api_token: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.api_token = api_token
         self._post_json = post_json or self._default_post_json
 
     def invoke(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -157,12 +159,18 @@ class BigboxAdapter:
             response["transcript"] = transcript
         return response
 
-    @staticmethod
-    def _default_post_json(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _default_post_json(
+        self,
+        url: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        if self.api_token:
+            headers["Authorization"] = f"Bearer {self.api_token}"
         request = urllib.request.Request(
             url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json; charset=utf-8"},
+            headers=headers,
             method="POST",
         )
         try:

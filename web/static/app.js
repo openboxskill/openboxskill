@@ -28,6 +28,25 @@ let draftProjectContext = {...projectContext, selected_files: [...(projectContex
 const REMOTE_THREAD_ID = "remote-mobile";
 let renderedSessionUpdatedAt = null;
 
+const launchToken = new URLSearchParams(window.location.search).get("token");
+if (launchToken) {
+  sessionStorage.setItem("bigbox-session-token", launchToken);
+  window.history.replaceState({}, document.title, window.location.pathname);
+}
+
+async function apiFetch(input, init = {}) {
+  const headers = new Headers(init.headers || {});
+  const token = sessionStorage.getItem("bigbox-session-token");
+  if (token && String(input).startsWith("/api/")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const response = await window.fetch(input, {...init, headers});
+  if (response.status === 401) {
+    elements.runState.textContent = "会话凭证失效，请重启桌面应用";
+  }
+  return response;
+}
+
 const timestamp = () => new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
 }).format(new Date());
@@ -106,7 +125,7 @@ async function openProjectDirectory(relativePath) {
     project_path: draftProjectContext.project_path,
     relative_path: relativePath,
   });
-  const response = await fetch(`/api/projects/tree?${params}`);
+  const response = await apiFetch(`/api/projects/tree?${params}`);
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.detail || "无法读取项目目录");
   draftProjectContext.relative_path = payload.relative_path;
@@ -155,7 +174,7 @@ function updateProjectSummary() {
 
 async function loadProjects() {
   try {
-    const response = await fetch("/api/projects");
+    const response = await apiFetch("/api/projects");
     const payload = await response.json();
     projects = payload.items || [];
     renderProjectList();
@@ -312,15 +331,27 @@ function addMessage(kind, label, content, routing = null) {
   if (imageMatch) {
     const link = document.createElement("a");
     link.className = "message-image-link";
-    link.href = `/api/attachments/${imageMatch[1]}/content`;
+    const imageEndpoint = `/api/attachments/${imageMatch[1]}/content`;
     link.target = "_blank";
     link.rel = "noopener";
     const image = document.createElement("img");
     image.className = "message-image";
-    image.src = link.href;
     image.alt = "手机发送的图片";
     link.append(image);
     body.append(link);
+    apiFetch(imageEndpoint)
+      .then((response) => {
+        if (!response.ok) throw new Error("图片读取失败");
+        return response.blob();
+      })
+      .then((blob) => {
+        const objectUrl = URL.createObjectURL(blob);
+        link.href = objectUrl;
+        image.src = objectUrl;
+      })
+      .catch(() => {
+        image.alt = "图片读取失败";
+      });
   }
   if (kind === "agent") {
     const copy = document.createElement("button");
@@ -368,7 +399,7 @@ async function submitApproval(request, approved) {
   if (!card) return;
   setApprovalCardState(request.approval_id, approved ? "approving" : "denying");
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/runs/${encodeURIComponent(request.run_id)}/approvals/${encodeURIComponent(request.approval_id)}`,
       {
         method: "POST",
@@ -450,7 +481,7 @@ function renderApprovalCard(request) {
 
 async function loadPendingApprovals() {
   try {
-    const response = await fetch("/api/approvals");
+    const response = await apiFetch("/api/approvals");
     if (!response.ok) return;
     const payload = await response.json();
     (payload.pending || []).forEach(renderApprovalCard);
@@ -461,7 +492,7 @@ async function loadPendingApprovals() {
 
 async function loadStatus() {
   try {
-    const response = await fetch("/api/status");
+    const response = await apiFetch("/api/status");
     if (!response.ok) throw new Error();
     const status = await response.json();
     $("#provider").textContent = status.provider;
@@ -475,7 +506,7 @@ async function loadStatus() {
 
 async function loadUsage() {
   try {
-    const response = await fetch("/api/usage");
+    const response = await apiFetch("/api/usage");
     if (!response.ok) throw new Error();
     const usage = await response.json();
     $("#usage-total").textContent = usage.total_calls;
@@ -553,7 +584,7 @@ async function runCommand(message) {
     elements.stopRun.disabled = false;
     elements.stopRun.textContent = "停止任务";
     sessionStorage.setItem("bigbox-thread-id", threadId);
-    const response = await fetch("/api/ag-ui", {
+    const response = await apiFetch("/api/ag-ui", {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         threadId,
@@ -745,7 +776,7 @@ async function addAttachments(files) {
   for (const file of selected) {
     try {
       const dataBase64 = await readFileBase64(file);
-      const response = await fetch("/api/attachments", {
+      const response = await apiFetch("/api/attachments", {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
           filename: file.name,
@@ -873,7 +904,7 @@ function createHistoryButton(item) {
 
 async function restoreThread(threadId, onlyIfChanged = false) {
   try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(threadId)}`);
+    const response = await apiFetch(`/api/sessions/${encodeURIComponent(threadId)}`);
     if (!response.ok) throw new Error();
     const session = await response.json();
     if (!session.messages?.length) return false;
@@ -926,7 +957,7 @@ async function syncRemoteConversation() {
 
 async function loadHistory() {
   try {
-    const response = await fetch("/api/history?limit=40");
+    const response = await apiFetch("/api/history?limit=40");
     const payload = await response.json();
     historyItems = payload.items || [];
     renderHistory(elements.search.value);
@@ -939,7 +970,7 @@ async function newTask() {
   if (activeRunId) {
     const staleRunId = activeRunId;
     try {
-      await fetch(`/api/runs/${staleRunId}/stop`, {method: "POST"});
+      await apiFetch(`/api/runs/${staleRunId}/stop`, {method: "POST"});
     } catch {
       // The local run may already have ended; UI cleanup must still continue.
     }
@@ -984,7 +1015,7 @@ function openModelPanel(tab = "models") {
 
 async function loadCapabilities() {
   try {
-    const response = await fetch("/api/capabilities");
+    const response = await apiFetch("/api/capabilities");
     if (!response.ok) throw new Error("能力清单读取失败");
     capabilityState = await response.json();
     renderPermissions();
@@ -1050,7 +1081,7 @@ async function savePermissions(event) {
   const feedback = $("#permission-feedback");
   feedback.textContent = "正在颁发令牌…";
   try {
-    const response = await fetch("/api/capabilities/permissions", {
+    const response = await apiFetch("/api/capabilities/permissions", {
       method: "PUT", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         roots: $("#permission-roots").value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
@@ -1090,7 +1121,7 @@ function renderSkills() {
     toggle.addEventListener("change", async () => {
       toggle.disabled = true;
       try {
-        const response = await fetch(`/api/capabilities/skills/${skill.id}`, {
+        const response = await apiFetch(`/api/capabilities/skills/${skill.id}`, {
           method: "PUT", headers: {"Content-Type": "application/json"},
           body: JSON.stringify({enabled: toggle.checked}),
         });
@@ -1193,16 +1224,16 @@ function renderMcpServers() {
         let response;
         if (action === "test") {
           feedback.textContent = `正在探测「${server.name}」…`;
-          response = await fetch(`/api/capabilities/mcp/${server.id}/test`, {method: "POST"});
+          response = await apiFetch(`/api/capabilities/mcp/${server.id}/test`, {method: "POST"});
           const result = await response.json();
           if (!response.ok) throw new Error(result.detail || "连接检测失败");
           feedback.textContent = `${result.status} · ${result.message} · ${result.latency_ms}ms`;
           return;
         }
         if (action === "delete") {
-          response = await fetch(`/api/capabilities/mcp/${server.id}`, {method: "DELETE"});
+          response = await apiFetch(`/api/capabilities/mcp/${server.id}`, {method: "DELETE"});
         } else if (action === "toggle") {
-          response = await fetch(`/api/capabilities/mcp/${server.id}`, {
+          response = await apiFetch(`/api/capabilities/mcp/${server.id}`, {
             method: "PUT", headers: {"Content-Type": "application/json"},
             body: JSON.stringify({...server, environment: null, enabled: !server.enabled}),
           });
@@ -1222,7 +1253,7 @@ async function saveMcpServer(event) {
   const id = $("#mcp-id").value;
   $("#mcp-feedback").textContent = "正在刻录阵纹…";
   try {
-    const response = await fetch(id ? `/api/capabilities/mcp/${id}` : "/api/capabilities/mcp", {
+    const response = await apiFetch(id ? `/api/capabilities/mcp/${id}` : "/api/capabilities/mcp", {
       method: id ? "PUT" : "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify(mcpPayload()),
     });
@@ -1258,7 +1289,7 @@ function updateModelFields({applyDefaults = false} = {}) {
 async function loadModelConfig() {
   elements.modelFeedback.textContent = "正在读取配置…";
   try {
-    const response = await fetch("/api/model-config");
+    const response = await apiFetch("/api/model-config");
     const config = await response.json();
     elements.modelProvider.value = config.provider;
     elements.modelId.value = config.model;
@@ -1277,7 +1308,7 @@ async function saveModelConfig(event) {
   $("#save-model").disabled = true;
   elements.modelFeedback.textContent = "正在保存并重建 Agent…";
   try {
-    const response = await fetch("/api/model-config", {
+    const response = await apiFetch("/api/model-config", {
       method:"PUT", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({provider:elements.modelProvider.value,model:elements.modelId.value || "local-planner",
         api_key:elements.modelKey.value || null,reasoning_effort:elements.reasoning.value,
@@ -1301,7 +1332,7 @@ const integrationStatus = (id, available, enabled) => {
 async function loadIntegrationConfig() {
   elements.integrationFeedback.textContent = "正在检测本机能力…";
   try {
-    const response = await fetch("/api/integration-config");
+    const response = await apiFetch("/api/integration-config");
     if (!response.ok) throw new Error("集成配置读取失败");
     const config = await response.json();
     $("#enable-codex").checked = config.enable_codex_tool;
@@ -1334,7 +1365,7 @@ async function saveIntegrationConfig(event) {
   $("#save-integrations").disabled = true;
   elements.integrationFeedback.textContent = "正在安全保存并重建工具…";
   try {
-    const response = await fetch("/api/integration-config", {
+    const response = await apiFetch("/api/integration-config", {
       method: "PUT", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         enable_codex_tool: $("#enable-codex").checked,
@@ -1376,7 +1407,7 @@ elements.stopRun.addEventListener("click", async () => {
   elements.stopRun.textContent = "停止中…";
   elements.runState.textContent = "正在停止任务";
   try {
-    const response = await fetch(`/api/runs/${activeRunId}/stop`, {method: "POST"});
+    const response = await apiFetch(`/api/runs/${activeRunId}/stop`, {method: "POST"});
     if (!response.ok && response.status !== 404) throw new Error("停止请求失败");
   } catch (error) {
     elements.stopRun.disabled = false;

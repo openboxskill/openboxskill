@@ -20,10 +20,10 @@ def test_capability_center_exposes_all_primary_realms():
 def test_capability_center_frontend_calls_management_api():
     script = (ROOT / "app.js").read_text(encoding="utf-8")
 
-    assert 'fetch("/api/capabilities")' in script
+    assert 'apiFetch("/api/capabilities")' in script
     assert "/api/capabilities/skills/" in script
     assert '"/api/capabilities/mcp"' in script
-    assert 'fetch("/api/capabilities/permissions"' in script
+    assert 'apiFetch("/api/capabilities/permissions"' in script
     assert "testMcp" not in script  # action is handled by one delegated card listener
 
 

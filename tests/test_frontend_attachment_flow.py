@@ -10,7 +10,7 @@ def test_attachment_submission_snapshots_and_clears_composer_immediately():
 
     snapshot = script.index("const submittedAttachments = [...pendingAttachments];")
     clear = script.index("pendingAttachments = [];", snapshot)
-    request = script.index('fetch("/api/ag-ui"', snapshot)
+    request = script.index('apiFetch("/api/ag-ui"', snapshot)
 
     assert snapshot < clear < request
     assert "attachment_ids: submittedAttachments.map((item) => item.id)" in script

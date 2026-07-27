@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 def start_remote_connector(
     bigbox_url: str,
     config_path: str | Path,
+    *,
+    api_token: str | None = None,
 ) -> tuple[threading.Thread, threading.Event] | None:
     path = Path(config_path)
     if not path.is_file():
@@ -32,7 +34,7 @@ def start_remote_connector(
 
     connector = Connector(
         RelayHttpClient(relay_url, token),
-        BigboxAdapter(bigbox_url),
+        BigboxAdapter(bigbox_url, api_token=api_token),
         key,
         tts=CloudTts(),
     )

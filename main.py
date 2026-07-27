@@ -12,6 +12,7 @@ from pathlib import Path
 from config import get_settings
 from core.approval import ApprovalBroker
 from core.graph import AgentGraph, build_graph
+from web.auth import generate_session_token
 
 logger = logging.getLogger(__name__)
 _NULL_STREAMS: list[object] = []
@@ -135,15 +136,26 @@ def main() -> None:
     if args.web:
         import uvicorn
 
+        from web.app import create_app
+
+        auth_token = (
+            generate_session_token()
+            if settings.web_auth_enabled
+            else None
+        )
+        url = f"http://{settings.web_host}:{settings.web_port}/"
+        if auth_token:
+            url = f"{url}?token={auth_token}"
         if sys.stdout is not None:
-            print(
-                f"Bigbox Web Console: http://{settings.web_host}:{settings.web_port}"
-            )
+            print(f"Bigbox Web Console: {url}")
+            if auth_token is None:
+                print("WARNING: Web authentication is disabled.")
         uvicorn.run(
-            "web.app:app",
+            create_app(settings, auth_token=auth_token),
             host=settings.web_host,
             port=settings.web_port,
             reload=False,
+            access_log=False,
         )
         return
 

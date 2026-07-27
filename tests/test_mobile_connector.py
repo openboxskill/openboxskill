@@ -43,6 +43,39 @@ class FakeRelay:
         self.deleted_blobs.append(blob_id)
 
 
+def test_bigbox_adapter_sends_local_api_bearer_token(monkeypatch):
+    captured = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b'{"status":"ok"}'
+
+    def open_request(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setattr(
+        "mobile.connector.bigbox_adapter.urllib.request.urlopen",
+        open_request,
+    )
+    adapter = BigboxAdapter(api_token="local-web-token")
+
+    assert adapter._default_post_json(
+        "http://127.0.0.1:8000/api/mobile-history",
+        {},
+    ) == {"status": "ok"}
+    assert captured["request"].get_header("Authorization") == (
+        "Bearer local-web-token"
+    )
+
+
 def test_bigbox_adapter_extracts_the_public_result():
     calls = []
 

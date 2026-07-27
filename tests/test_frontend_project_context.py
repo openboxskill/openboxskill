@@ -12,7 +12,7 @@ def test_project_context_is_sent_with_each_ag_ui_run():
     assert 'project_context: projectContext' in script
     assert 'id="project-panel"' in page
     assert 'id="mobile-project-open"' in page
-    assert 'fetch("/api/projects")' in script
+    assert 'apiFetch("/api/projects")' in script
 
 
 def test_new_or_restored_tasks_clear_stale_progress_state():

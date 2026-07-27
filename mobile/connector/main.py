@@ -40,6 +40,10 @@ def main() -> None:
         values.get("BIGBOX_REMOTE_ENCRYPTION_KEY")
         or os.getenv("BIGBOX_REMOTE_ENCRYPTION_KEY", "")
     )
+    api_token = str(
+        values.get("BIGBOX_LOCAL_API_TOKEN")
+        or os.getenv("BIGBOX_LOCAL_API_TOKEN", "")
+    )
     if not token or not encryption_key:
         raise SystemExit(
             "BIGBOX_RELAY_COMPUTER_TOKEN and BIGBOX_REMOTE_ENCRYPTION_KEY are required"
@@ -47,7 +51,7 @@ def main() -> None:
 
     connector = Connector(
         RelayHttpClient(relay_url, token),
-        BigboxAdapter(bigbox_url),
+        BigboxAdapter(bigbox_url, api_token=api_token or None),
         encryption_key,
     )
     connector.run_forever()

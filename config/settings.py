@@ -73,6 +73,7 @@ class Settings(BaseSettings):
     router_confidence_floor: float = Field(default=0.60, ge=0.0, le=1.0)
     decision_timeout_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
     planner_mode: Literal["rule", "auto", "llm"] = "auto"
+    verifier_mode: Literal["rule", "auto", "llm"] = "auto"
     sse_queue_max_events: int = Field(default=256, ge=16, le=10_000)
     run_cancel_timeout_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
     log_level: str = "INFO"

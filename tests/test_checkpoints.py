@@ -8,7 +8,7 @@ import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 
 from config.settings import Settings
-from core import graph as graph_module
+from core import verifier as verifier_module
 from core.agent import BaseAgent
 from core.checkpoints import CheckpointRuntime
 from core.graph import build_graph
@@ -126,7 +126,7 @@ def test_node_boundary_failure_resumes_without_repeating_specialist(
         specialist_calls += 1
         return await original_arun(self, *args, **kwargs)
 
-    original_verify = graph_module.verify_execution
+    original_verify = verifier_module.verify_execution
     fail_once = True
 
     def crashing_verify(*args, **kwargs):
@@ -137,7 +137,7 @@ def test_node_boundary_failure_resumes_without_repeating_specialist(
         return original_verify(*args, **kwargs)
 
     monkeypatch.setattr(BaseAgent, "arun", counted_arun)
-    monkeypatch.setattr(graph_module, "verify_execution", crashing_verify)
+    monkeypatch.setattr(verifier_module, "verify_execution", crashing_verify)
     runtime = build_graph(
         Settings(
             _env_file=None,

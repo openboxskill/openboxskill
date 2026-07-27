@@ -19,7 +19,6 @@ from context.engine import ContextEngine
 from context.session_store import SessionStore
 from core.agent import AgentProtocol, create_chat_model
 from core.approval import ApprovalBroker
-from core.autonomy import verify_execution
 from core.cancellation import (
     AgentRunCancelled,
     bind_cancellation,
@@ -38,6 +37,7 @@ from core.planner import AdaptivePlanner
 from core.projects import ProjectCatalog
 from core.router import AdaptiveRouter
 from core.structured import create_decision_model
+from core.verifier import AdaptiveVerifier
 from memory.memory import MemoryManager
 from memory.mempalace import build_memory_manager
 from tools.defaults import build_agent_tools, build_workspace_tools
@@ -384,6 +384,13 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         usage=usage,
         usage_provider=provider,
     )
+    verifier = AdaptiveVerifier(
+        mode=settings.verifier_mode,
+        decision_model=decision_model,
+        timeout_seconds=settings.decision_timeout_seconds,
+        usage=usage,
+        usage_provider=provider,
+    )
     manager = ManagerAgent(
         model,
         provider,
@@ -575,7 +582,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         emitter = run_context.event_emitter if run_context else None
         if emitter:
             emitter.emit({"type": "node_started", "node": "verifier"})
-        verification = verify_execution(
+        verification = await verifier.verify(
             state["execution_plan"],
             state["final_result"],
             state["iteration"],

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Callable
@@ -61,6 +62,22 @@ class AgentProtocol(Protocol):
     ) -> AgentResult:
         """Execute a user request and return structured output."""
 
+    async def arun(
+        self,
+        request: str,
+        task_type: str,
+        memory_context: list[dict[str, Any]] | None = None,
+        recent_context: list[dict[str, str]] | None = None,
+        assembled_context: str | None = None,
+        attachments: dict[str, Any] | None = None,
+        execution_directive: str | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        run_id: str = "",
+        approval_broker: ApprovalBroker | None = None,
+    ) -> AgentResult:
+        """Execute a user request without blocking the caller's event loop."""
+
 
 def extract_text_content(content: Any) -> str:
     """Extract user-facing text while discarding provider reasoning blocks."""
@@ -109,7 +126,46 @@ class BaseAgent:
         run_id: str = "",
         approval_broker: ApprovalBroker | None = None,
     ) -> AgentResult:
-        """Run through OpenAI when configured, otherwise create a local plan."""
+        """Compatibility wrapper for synchronous CLI and graph callers."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError(
+                "BaseAgent.run() cannot be called from a running event loop; "
+                "use 'await agent.arun(...)' instead."
+            )
+        return asyncio.run(
+            self.arun(
+                request,
+                task_type,
+                memory_context,
+                recent_context,
+                assembled_context,
+                attachments,
+                execution_directive,
+                progress_callback,
+                run_id=run_id,
+                approval_broker=approval_broker,
+            )
+        )
+
+    async def arun(
+        self,
+        request: str,
+        task_type: str,
+        memory_context: list[dict[str, Any]] | None = None,
+        recent_context: list[dict[str, str]] | None = None,
+        assembled_context: str | None = None,
+        attachments: dict[str, Any] | None = None,
+        execution_directive: str | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        run_id: str = "",
+        approval_broker: ApprovalBroker | None = None,
+    ) -> AgentResult:
+        """Run through an async model path, or create a local fallback plan."""
         effective_run_id = run_id or uuid4().hex
         memory_context = memory_context or []
         recent_context = recent_context or []
@@ -162,7 +218,7 @@ class BaseAgent:
                 if self.tools and hasattr(self.model, "bind_tools")
                 else self.model
             )
-            response = self._invoke_model(runnable, messages)
+            response = await self._ainvoke_model(runnable, messages)
             tools_by_name = {tool.name: tool for tool in self.tools}
             for _ in range(MAX_TOOL_ROUNDS):
                 tool_calls = getattr(response, "tool_calls", None) or []
@@ -203,7 +259,7 @@ class BaseAgent:
                     if risk.approval != "never":
                         cached = approval_cache.get(stable_tool_call_id)
                         if cached is None:
-                            approval_id, decision = self._request_approval(
+                            approval_id, decision = await self._request_approval_async(
                                 effective_run_id,
                                 stable_tool_call_id,
                                 call["name"],
@@ -239,7 +295,10 @@ class BaseAgent:
                         result: object = f"Unknown tool: {call['name']}"
                     else:
                         try:
-                            result = tool.invoke(arguments)
+                            result = await self._execute_tool_call_async(
+                                tool,
+                                arguments,
+                            )
                             success = True
                             self._record_tool_usage(
                                 call["name"],
@@ -289,7 +348,7 @@ class BaseAgent:
                             ),
                         )
                     )
-                response = self._invoke_model(runnable, messages)
+                response = await self._ainvoke_model(runnable, messages)
             remaining_tool_calls = getattr(response, "tool_calls", None) or []
             if remaining_tool_calls:
                 tool_trace.append(
@@ -322,7 +381,7 @@ class BaseAgent:
             result=content,
         )
 
-    def _request_approval(
+    async def _request_approval_async(
         self,
         run_id: str,
         tool_call_id: str,
@@ -359,12 +418,10 @@ class BaseAgent:
                 },
             )
             return approval_id, "denied"
-        decision = broker.request(
+        decision = await asyncio.to_thread(
+            broker.request,
             request,
-            notify=lambda event: self._emit_progress(
-                progress_callback,
-                event,
-            ),
+            notify=lambda event: self._emit_progress(progress_callback, event),
         )
         raise_if_cancelled()
         return approval_id, decision
@@ -416,12 +473,15 @@ class BaseAgent:
         except Exception:  # noqa: BLE001 - progress observers cannot break execution
             return
 
-    def _invoke_model(self, runnable, messages):
-        """Invoke the model and persist provider token metadata when available."""
+    async def _ainvoke_model(self, runnable, messages):
+        """Invoke a model asynchronously and persist provider token metadata."""
         raise_if_cancelled()
         started = monotonic()
         try:
-            response = runnable.invoke(messages)
+            if hasattr(runnable, "ainvoke"):
+                response = await runnable.ainvoke(messages)
+            else:
+                response = await asyncio.to_thread(runnable.invoke, messages)
         except Exception:
             if self.usage:
                 self.usage.record(
@@ -443,6 +503,28 @@ class BaseAgent:
                 output_tokens=int(metadata.get("output_tokens", 0)),
             )
         return response
+
+    @staticmethod
+    def _execute_tool_call_sync(
+        tool: BaseTool,
+        arguments: dict[str, Any],
+    ) -> object:
+        """Invoke one synchronous tool; retained for sync-runtime compatibility."""
+        return tool.invoke(arguments)
+
+    async def _execute_tool_call_async(
+        self,
+        tool: BaseTool,
+        arguments: dict[str, Any],
+    ) -> object:
+        """Run a synchronous LangChain tool without blocking the event loop."""
+        result = await asyncio.to_thread(
+            self._execute_tool_call_sync,
+            tool,
+            arguments,
+        )
+        raise_if_cancelled()
+        return result
 
     def _record_tool_usage(
         self,

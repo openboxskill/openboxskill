@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event
@@ -71,7 +72,6 @@ class AgentState(TypedDict, total=False):
     iteration: int
     execution_trace: list[dict[str, Any]]
     verification: dict[str, Any]
-    progress_callback: Callable[[dict[str, Any]], None]
     project_context: dict[str, Any]
 
 
@@ -100,8 +100,48 @@ class AgentGraph:
         run_id: str = "",
         approval_broker: ApprovalBroker | None = None,
     ) -> AgentState:
-        """Run one request and persist the final conversation record."""
+        """Compatibility wrapper for synchronous callers."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError(
+                "AgentGraph.invoke() cannot run inside an event loop; "
+                "use 'await runtime.ainvoke(...)' instead."
+            )
+        return asyncio.run(
+            self.ainvoke(
+                user_input,
+                recent_context,
+                thread_id=thread_id,
+                incoming_messages=incoming_messages,
+                attachments=attachments,
+                progress_callback=progress_callback,
+                cancellation_event=cancellation_event,
+                project_context=project_context,
+                run_id=run_id,
+                approval_broker=approval_broker,
+            )
+        )
+
+    async def ainvoke(
+        self,
+        user_input: str,
+        recent_context: list[dict[str, str]] | None = None,
+        *,
+        thread_id: str = "default",
+        incoming_messages: list[dict[str, str]] | None = None,
+        attachments: dict[str, Any] | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancellation_event: Event | None = None,
+        project_context: dict[str, Any] | None = None,
+        run_id: str = "",
+        approval_broker: ApprovalBroker | None = None,
+    ) -> AgentState:
+        """Run one request asynchronously and persist its conversation record."""
         effective_run_id = run_id or uuid4().hex
+        checkpoint_thread_id = f"{thread_id}:{effective_run_id}"
         messages = incoming_messages or [
             *(recent_context or []),
             {"role": "user", "content": user_input},
@@ -110,13 +150,15 @@ class AgentGraph:
         context_token = bind_run_context(
             RunContext(
                 run_id=effective_run_id,
+                conversation_thread_id=thread_id,
+                checkpoint_thread_id=checkpoint_thread_id,
                 progress_callback=progress_callback,
                 approval_broker=approval_broker or self.approval_broker,
             )
         )
         try:
             raise_if_cancelled()
-            state: AgentState = self.graph.invoke(
+            state: AgentState = await self.graph.ainvoke(
                 {
                     "user_input": user_input,
                     "recent_context": self.context_engine.recent_messages(
@@ -128,22 +170,29 @@ class AgentGraph:
                     "attachments": attachments or {},
                     "iteration": 0,
                     "execution_trace": [],
-                    "progress_callback": progress_callback,
+                    "verification": {},
+                    "final_result": {},
+                    "execution_plan": {},
                     "project_context": project_context or {},
                 },
-                config={"recursion_limit": 40},
+                config={
+                    "recursion_limit": 40,
+                    "configurable": {"thread_id": checkpoint_thread_id},
+                },
             )
         finally:
             reset_run_context(context_token)
             reset_cancellation(cancellation_token)
-        self.memory.add_conversation(
+        await asyncio.to_thread(
+            self.memory.add_conversation,
             user_input=user_input,
             task_type=state["task_type"],
             agent=state["selected_agent"],
             result=state["final_result"],
             thread_id=thread_id,
         )
-        self.context_engine.record_turn(
+        await asyncio.to_thread(
+            self.context_engine.record_turn,
             thread_id=thread_id,
             incoming_messages=messages,
             assistant_content=state["final_result"]["result"],
@@ -208,20 +257,20 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         knowledge_limit=settings.context_knowledge_limit,
     )
 
-    def manager_node(state: AgentState) -> AgentState:
+    async def manager_node(state: AgentState) -> AgentState:
         scoped_input = (
             state["user_input"]
             + ProjectCatalog.render_context(state.get("project_context", {}))
         )
         return {"manager_result": manager.receive(scoped_input)}
 
-    def router_node(state: AgentState) -> AgentState:
+    async def router_node(state: AgentState) -> AgentState:
         decision = router.route_with_context(
             state["user_input"],
             state.get("recent_context"),
         )
         _safe_emit(
-            state.get("progress_callback"),
+            (current_run_context().progress_callback if current_run_context() else None),
             {
                 "type": "route_decided",
                 "task_type": decision.task_type,
@@ -235,7 +284,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             "route_reason": decision.reason,
         }
 
-    def planner_node(state: AgentState) -> AgentState:
+    async def planner_node(state: AgentState) -> AgentState:
         return {
             "execution_plan": build_execution_plan(
                 state["user_input"],
@@ -243,7 +292,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             )
         }
 
-    def run_specialist(state: AgentState) -> AgentState:
+    async def run_specialist(state: AgentState) -> AgentState:
         selected = state["selected_agent"]
         bundle = context_engine.assemble(
             thread_id=state["thread_id"],
@@ -257,7 +306,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         callback = (
             run_context.progress_callback
             if run_context is not None
-            else state.get("progress_callback")
+            else None
         )
         _safe_emit(
             callback,
@@ -281,7 +330,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         if previous_verification.get("retry"):
             directive += f" 上轮验证未通过：{previous_verification['reason']}"
         try:
-            result = agents[selected].run(
+            result = await agents[selected].arun(
                 state["user_input"],
                 state["task_type"],
                 bundle.long_term_memories,
@@ -338,13 +387,14 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             ],
         }
 
-    def verifier_node(state: AgentState) -> AgentState:
+    async def verifier_node(state: AgentState) -> AgentState:
         verification = verify_execution(
             state["execution_plan"],
             state["final_result"],
             state["iteration"],
         )
-        callback = state.get("progress_callback")
+        run_context = current_run_context()
+        callback = run_context.progress_callback if run_context else None
         _safe_emit(
             callback,
             {
@@ -355,7 +405,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         )
         return {"verification": verification}
 
-    def finalize_node(state: AgentState) -> AgentState:
+    async def finalize_node(state: AgentState) -> AgentState:
         result = dict(state["final_result"])
         verification = state["verification"]
         if verification["status"] == "incomplete":
@@ -365,7 +415,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         result["verification"] = verification
         result["iterations"] = state["iteration"]
         _safe_emit(
-            state.get("progress_callback"),
+            (current_run_context().progress_callback if current_run_context() else None),
             {
                 "type": "run_summary",
                 "agent": state["selected_agent"],

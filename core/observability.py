@@ -15,6 +15,8 @@ class RunContext:
     """Objects that belong to one live run and must not enter graph state."""
 
     run_id: str
+    conversation_thread_id: str
+    checkpoint_thread_id: str
     progress_callback: Callable[[dict[str, Any]], None] | None
     approval_broker: ApprovalBroker | None
 
@@ -31,7 +33,7 @@ def bind_run_context(context: RunContext) -> Token[RunContext | None]:
 
 
 def current_run_context() -> RunContext | None:
-    """Return the live run context, if execution is inside AgentGraph.invoke."""
+    """Return the live run context, if execution is inside AgentGraph."""
     return _current_context.get()
 
 

@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from threading import Event
 
@@ -5,6 +6,7 @@ import pytest
 
 from config.settings import Settings
 from core import graph as graph_module
+from core.agent import BaseAgent
 from core.cancellation import AgentRunCancelled
 from core.graph import build_graph
 from core.observability import current_run_context
@@ -174,3 +176,102 @@ def test_graph_honors_a_pre_cancelled_run(tmp_path):
 
     with pytest.raises(AgentRunCancelled):
         runtime.invoke("执行任务", cancellation_event=cancellation)
+
+
+def test_async_runs_isolate_runtime_context(monkeypatch, tmp_path):
+    observed = {}
+
+    async def capture(self, request, task_type, *args, **kwargs):
+        await asyncio.sleep(0)
+        context = current_run_context()
+        observed[request] = (
+            context.run_id,
+            context.conversation_thread_id,
+            context.checkpoint_thread_id,
+        )
+        return {
+            "status": "success",
+            "agent": self.name,
+            "role": self.role,
+            "task_type": task_type,
+            "mode": "local",
+            "request": request,
+            "memory_hits": 0,
+            "tool_trace": [],
+            "result": request,
+        }
+
+    monkeypatch.setattr(BaseAgent, "arun", capture)
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+
+    async def run_both():
+        return await asyncio.gather(
+            runtime.ainvoke("请求A", thread_id="thread-a", run_id="run-a"),
+            runtime.ainvoke("请求B", thread_id="thread-b", run_id="run-b"),
+        )
+
+    states = asyncio.run(run_both())
+
+    assert observed == {
+        "请求A": ("run-a", "thread-a", "thread-a:run-a"),
+        "请求B": ("run-b", "thread-b", "thread-b:run-b"),
+    }
+    assert all("progress_callback" not in state for state in states)
+    assert current_run_context() is None
+
+
+def test_async_run_state_is_fresh_and_cancellation_does_not_cross_runs(tmp_path):
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+    cancelled = Event()
+    cancelled.set()
+
+    async def run_both():
+        return await asyncio.gather(
+            runtime.ainvoke(
+                "停止这个任务",
+                thread_id="same-thread",
+                run_id="cancelled-run",
+                cancellation_event=cancelled,
+            ),
+            runtime.ainvoke(
+                "我刚刚到家",
+                thread_id="same-thread",
+                run_id="healthy-run",
+            ),
+            return_exceptions=True,
+        )
+
+    cancelled_result, healthy_state = asyncio.run(run_both())
+
+    assert isinstance(cancelled_result, AgentRunCancelled)
+    assert healthy_state["verification"]["status"] == "complete"
+    assert healthy_state["iteration"] == 1
+    assert healthy_state["execution_trace"][0]["iteration"] == 1
+
+
+def test_graph_sync_wrapper_rejects_running_event_loop(tmp_path):
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+
+    async def misuse_sync_api():
+        with pytest.raises(RuntimeError, match="await runtime.ainvoke"):
+            runtime.invoke("不要这样调用")
+
+    asyncio.run(misuse_sync_api())

@@ -194,6 +194,8 @@ Copy-Item .env.example .env
 | `CHECKPOINT_ENABLED` | 持久化 run 的 LangGraph 节点边界，默认 true | 否 |
 | `CHECKPOINT_RETENTION_DAYS` | checkpoint 最长保留天数，默认 14 | 否 |
 | `CHECKPOINT_KEEP_RUNS_PER_THREAD` | 每个会话最多保留的 run 数，默认 20 | 否 |
+| `SSE_QUEUE_MAX_EVENTS` | SSE 普通进度事件缓冲上限，默认 256 | 否 |
+| `RUN_CANCEL_TIMEOUT_SECONDS` | 断连或关闭时等待 run 回收的秒数，默认 5 | 否 |
 | `MEMORY_BACKEND` | `auto`、`local` 或 `mempalace` | 否 |
 | `MEMPALACE_WING` | 个人记忆 wing，默认 `bigbox-personal` | 否 |
 | `MEMPALACE_PALACE_PATH` | 自定义 palace 路径 | 否 |
@@ -289,6 +291,9 @@ Web Console 默认通过 `POST /api/ag-ui` 使用
 - `bigbox.routing` 自定义路由事件
 
 原有 `POST /api/chat` JSON 接口继续保留，供 CLI、n8n 和旧客户端兼容使用。
+当前模型回复尚未提供 token delta；SSE 会把最终文本作为一个
+`TEXT_MESSAGE_CONTENT` 事件发送，不把固定字符切片伪装成模型流式输出。普通高频进度
+在队列满时按类型合并，审批、错误和结束事件不会丢弃。
 
 启动本地控制台：
 

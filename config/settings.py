@@ -24,9 +24,7 @@ class Settings(BaseSettings):
     app_version: str = "0.3.0"
     llm_provider: Literal["auto", "qwen", "openai", "local"] = "auto"
     qwen_api_key: str | None = None
-    qwen_base_url: str = (
-        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
-    )
+    qwen_base_url: str = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
     qwen_model: str = "qwen3.8-max-preview"
     qwen_reasoning_effort: Literal["low", "medium", "xhigh"] = "medium"
     qwen_temperature: float = Field(default=0.6, ge=0.6, le=2.0)
@@ -71,6 +69,8 @@ class Settings(BaseSettings):
     checkpoint_enabled: bool = True
     checkpoint_retention_days: int = Field(default=14, ge=1, le=365)
     checkpoint_keep_runs_per_thread: int = Field(default=20, ge=1, le=500)
+    sse_queue_max_events: int = Field(default=256, ge=16, le=10_000)
+    run_cancel_timeout_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
     log_level: str = "INFO"
     web_host: str = "127.0.0.1"
     web_port: int = Field(default=8000, ge=1, le=65535)
@@ -93,8 +93,7 @@ class Settings(BaseSettings):
                 (candidate / "pyproject.toml").is_file()
                 and (candidate / "main.py").is_file()
                 and all(
-                    (candidate / directory).is_dir()
-                    for directory in ("web", "memory", "config")
+                    (candidate / directory).is_dir() for directory in ("web", "memory", "config")
                 )
             ):
                 return candidate

@@ -26,7 +26,7 @@ from core.approval import ApprovalBroker
 from core.cancellation import AgentRunCancelled
 from web.dependencies import AppServices, _latest_user_text, _plain_messages, _serialize_state
 from web.schemas import ApprovalDecisionRequest, ChatRequest
-from web.sse import _text_chunks, encode_graph_event
+from web.sse import SseEventBuffer, encode_graph_event
 
 
 def create_chat_router(services: AppServices) -> APIRouter:
@@ -34,8 +34,7 @@ def create_chat_router(services: AppServices) -> APIRouter:
     settings = services.settings
     attachment_store = services.attachment_store
     project_catalog = services.project_catalog
-    active_runs = services.run_registry.runs
-    active_runs_lock = services.run_registry.lock
+    run_registry = services.run_registry
 
     @router.post("/api/chat")
     async def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
@@ -110,35 +109,60 @@ def create_chat_router(services: AppServices) -> APIRouter:
 
         async def event_stream():
             cancellation_event = Event()
-            with active_runs_lock:
-                active_runs[payload.run_id] = cancellation_event
+            run_registry.register(payload.run_id, cancellation_event)
+            workflow: asyncio.Task[None] | None = None
             try:
-                progress_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+                progress_events = SseEventBuffer(settings.sse_queue_max_events)
                 loop = asyncio.get_running_loop()
+                result_box: dict[str, Any] = {}
 
                 def enqueue_progress(event: dict[str, Any]) -> None:
-                    loop.call_soon_threadsafe(progress_events.put_nowait, event)
+                    try:
+                        in_owner_loop = asyncio.get_running_loop() is loop
+                    except RuntimeError:
+                        in_owner_loop = False
+                    if in_owner_loop:
+                        progress_events.offer(event)
+                    else:
+                        loop.call_soon_threadsafe(progress_events.offer, event)
+
+                async def produce() -> None:
+                    try:
+                        result_box["state"] = await runtime.ainvoke(
+                            user_input,
+                            thread_id=payload.thread_id,
+                            incoming_messages=incoming_messages,
+                            attachments=prepared_attachments,
+                            project_context=project_context,
+                            progress_callback=enqueue_progress,
+                            cancellation_event=cancellation_event,
+                            run_id=payload.run_id,
+                        )
+                    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+                        result_box["error"] = exc
+                    finally:
+                        await asyncio.sleep(0)
+                        progress_events.offer({"type": "_workflow_finished"})
 
                 workflow = asyncio.create_task(
-                    runtime.ainvoke(
-                        user_input,
-                        thread_id=payload.thread_id,
-                        incoming_messages=incoming_messages,
-                        attachments=prepared_attachments,
-                        project_context=project_context,
-                        progress_callback=enqueue_progress,
-                        cancellation_event=cancellation_event,
-                        run_id=payload.run_id,
-                    )
+                    produce(),
+                    name=f"bigbox-run-{payload.run_id}",
                 )
-                workflow.add_done_callback(
-                    lambda _task: loop.call_soon_threadsafe(
-                        progress_events.put_nowait,
-                        {"type": "_workflow_finished"},
-                    )
-                )
+                run_registry.bind_task(payload.run_id, workflow)
+                disconnected = False
                 while True:
-                    progress = await progress_events.get()
+                    if await request.is_disconnected():
+                        disconnected = True
+                        run_registry.cancel(payload.run_id)
+                        runtime.approval_broker.cancel_run(payload.run_id)
+                        break
+                    try:
+                        progress = await asyncio.wait_for(
+                            progress_events.get(),
+                            timeout=0.25,
+                        )
+                    except TimeoutError:
+                        continue
                     if progress.get("type") == "_workflow_finished":
                         break
                     yield encode_graph_event(
@@ -148,7 +172,22 @@ def create_chat_router(services: AppServices) -> APIRouter:
                         run_id=payload.run_id,
                         parent_run_id=payload.parent_run_id,
                     )
-                state = await workflow
+                if disconnected:
+                    try:
+                        await asyncio.wait_for(
+                            workflow,
+                            timeout=settings.run_cancel_timeout_seconds,
+                        )
+                    except (TimeoutError, asyncio.CancelledError):
+                        pass
+                    return
+                await workflow
+                error = result_box.get("error")
+                if isinstance(error, asyncio.CancelledError):
+                    raise AgentRunCancelled("任务已由用户停止")
+                if isinstance(error, BaseException):
+                    raise error
+                state = result_box["state"]
                 public_state = _serialize_state(state)
                 yield encoder.encode(StateSnapshotEvent(snapshot=public_state))
                 yield encoder.encode(
@@ -158,13 +197,12 @@ def create_chat_router(services: AppServices) -> APIRouter:
                         name=state["selected_agent"],
                     )
                 )
-                for chunk in _text_chunks(state["final_result"]["result"]):
-                    yield encoder.encode(
-                        TextMessageContentEvent(
-                            message_id=message_id,
-                            delta=chunk,
-                        )
+                yield encoder.encode(
+                    TextMessageContentEvent(
+                        message_id=message_id,
+                        delta=state["final_result"]["result"],
                     )
+                )
                 yield encoder.encode(TextMessageEndEvent(message_id=message_id))
                 yield encoder.encode(
                     RunFinishedEvent(
@@ -189,8 +227,17 @@ def create_chat_router(services: AppServices) -> APIRouter:
                     )
                 )
             finally:
-                with active_runs_lock:
-                    active_runs.pop(payload.run_id, None)
+                if workflow is not None and not workflow.done():
+                    run_registry.cancel(payload.run_id)
+                    runtime.approval_broker.cancel_run(payload.run_id)
+                    try:
+                        await asyncio.wait_for(
+                            workflow,
+                            timeout=settings.run_cancel_timeout_seconds,
+                        )
+                    except (TimeoutError, asyncio.CancelledError):
+                        pass
+                run_registry.pop(payload.run_id)
 
         return StreamingResponse(
             event_stream(),
@@ -204,11 +251,8 @@ def create_chat_router(services: AppServices) -> APIRouter:
     @router.post("/api/runs/{run_id}/stop")
     def stop_run(run_id: str) -> dict[str, Any]:
         """Request cooperative cancellation for one active AG-UI run."""
-        with active_runs_lock:
-            cancellation_event = active_runs.get(run_id)
-        if cancellation_event is None:
+        if not run_registry.cancel(run_id):
             raise HTTPException(status_code=404, detail="Active run not found")
-        cancellation_event.set()
         request_broker = services.container.runtime.approval_broker
         request_broker.cancel_run(run_id)
         return {"status": "stopping", "run_id": run_id}

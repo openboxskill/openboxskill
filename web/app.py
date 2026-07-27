@@ -37,7 +37,8 @@ def create_app(
     capability_manager = capability_manager or CapabilityManager(
         runtime_workspace=settings.resolved_agent_workspace
     )
-    container = RuntimeContainer(settings)
+    run_registry = RunRegistry()
+    container = RuntimeContainer(settings, run_registry)
     services = AppServices(
         settings=settings,
         env_path=Path(env_path),
@@ -47,7 +48,7 @@ def create_app(
         project_catalog=ProjectCatalog(
             capability_manager.snapshot()["permissions"]["roots"], settings.resolved_agent_workspace
         ),
-        run_registry=RunRegistry(),
+        run_registry=run_registry,
     )
 
     @asynccontextmanager

@@ -1,9 +1,12 @@
+import asyncio
 import base64
 import json
 import threading
 import time
 
+from ag_ui.core import RunAgentInput
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from capabilities.manager import CapabilityManager
 from config.settings import Settings
@@ -125,9 +128,7 @@ def _start_pending_approval(client, approval_id, run_id):
     )
     decisions = []
     thread = threading.Thread(
-        target=lambda: decisions.append(
-            broker.request(request, timeout_seconds=30)
-        ),
+        target=lambda: decisions.append(broker.request(request, timeout_seconds=30)),
     )
     thread.start()
     deadline = time.monotonic() + 1
@@ -198,9 +199,7 @@ def test_stop_run_cancels_pending_approval(tmp_path):
 def test_project_tree_api_exposes_authorized_runtime_project(tmp_path):
     with make_client(tmp_path) as client:
         projects = client.get("/api/projects")
-        current = next(
-            item for item in projects.json()["items"] if item["current"]
-        )
+        current = next(item for item in projects.json()["items"] if item["current"])
         tree = client.get(
             "/api/projects/tree",
             params={"project_path": current["path"], "relative_path": "."},
@@ -214,9 +213,7 @@ def test_project_tree_api_exposes_authorized_runtime_project(tmp_path):
 def test_chat_persists_exact_project_context_for_mobile_and_desktop(tmp_path):
     with make_client(tmp_path) as client:
         current = next(
-            item
-            for item in client.get("/api/projects").json()["items"]
-            if item["current"]
+            item for item in client.get("/api/projects").json()["items"] if item["current"]
         )
         response = client.post(
             "/api/chat",
@@ -366,19 +363,10 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
     assert '"type":"RUN_FINISHED"' in response.text
 
     events = _sse_events(response.text)
-    routing = next(
-        event["value"]
-        for event in events
-        if event.get("name") == "bigbox.routing"
-    )
-    plan = next(
-        event["value"]
-        for event in events
-        if event.get("name") == "bigbox.plan"
-    )
-    finished = next(
-        event for event in events if event.get("type") == "RUN_FINISHED"
-    )
+    assert sum(event.get("type") == "TEXT_MESSAGE_CONTENT" for event in events) == 1
+    routing = next(event["value"] for event in events if event.get("name") == "bigbox.routing")
+    plan = next(event["value"] for event in events if event.get("name") == "bigbox.plan")
+    finished = next(event for event in events if event.get("type") == "RUN_FINISHED")
     final_state = finished["result"]
     assert routing["task_type"] == final_state["routing"]["task_type"]
     assert routing["selected_agent"] == final_state["routing"]["selected_agent"]
@@ -393,6 +381,103 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
         "user",
         "assistant",
     ]
+
+
+def test_ag_ui_producer_failure_emits_run_error_and_reaps_run(
+    monkeypatch,
+    tmp_path,
+):
+    async def fail_workflow(self, *args, **kwargs):
+        raise RuntimeError("producer failed")
+
+    monkeypatch.setattr(AgentGraph, "ainvoke", fail_workflow)
+    payload = {
+        "threadId": "thread-failure",
+        "runId": "run-failure",
+        "state": {},
+        "messages": [{"id": "user-failure", "role": "user", "content": "触发失败"}],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+
+    with make_client(tmp_path) as client:
+        response = client.post("/api/ag-ui", json=payload)
+        with client.app.state.active_runs_lock:
+            remaining = dict(client.app.state.active_runs)
+
+    assert '"type":"RUN_ERROR"' in response.text
+    assert '"code":"RuntimeError"' in response.text
+    assert remaining == {}
+
+
+def test_ag_ui_client_disconnect_cancels_and_reaps_workflow(
+    monkeypatch,
+    tmp_path,
+):
+    async def wait_forever(self, *args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(AgentGraph, "ainvoke", wait_forever)
+
+    async def exercise():
+        settings = Settings(
+            _env_file=None,
+            llm_provider="local",
+            memory_backend="local",
+            bigbox_memory_dir=tmp_path / "disconnect-data",
+            run_cancel_timeout_seconds=0.5,
+        )
+        app = create_app(settings, env_path=tmp_path / ".env")
+        endpoint = next(
+            route.endpoint for route in app.routes if getattr(route, "path", None) == "/api/ag-ui"
+        )
+        payload = RunAgentInput.model_validate(
+            {
+                "threadId": "thread-disconnect",
+                "runId": "run-disconnect",
+                "state": {},
+                "messages": [
+                    {
+                        "id": "user-disconnect",
+                        "role": "user",
+                        "content": "保持运行",
+                    }
+                ],
+                "tools": [],
+                "context": [],
+                "forwardedProps": {},
+            }
+        )
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/ag-ui",
+            "headers": [],
+            "query_string": b"",
+            "app": app,
+        }
+        request = Request(scope, receive)
+
+        async with app.router.lifespan_context(app):
+            response = endpoint(payload, request)
+            chunks = [chunk async for chunk in response.body_iterator]
+            active = dict(app.state.active_runs)
+            leaked = [
+                task
+                for task in asyncio.all_tasks()
+                if task.get_name() == "bigbox-run-run-disconnect" and not task.done()
+            ]
+
+        assert chunks == []
+        assert active == {}
+        assert leaked == []
+
+    asyncio.run(exercise())
 
 
 def test_ag_ui_maps_approval_events_to_named_custom_events(
@@ -439,9 +524,7 @@ def test_ag_ui_maps_approval_events_to_named_custom_events(
         "threadId": "thread-approval",
         "runId": "run-approval",
         "state": {},
-        "messages": [
-            {"id": "user-approval", "role": "user", "content": "写一个计划"}
-        ],
+        "messages": [{"id": "user-approval", "role": "user", "content": "写一个计划"}],
         "tools": [],
         "context": [],
         "forwardedProps": {},
@@ -688,9 +771,7 @@ def test_permission_ui_explains_safe_default_and_explicit_reset(tmp_path):
         page = client.get("/")
 
     assert snapshot.json()["permissions"]["roots_source"] == "default"
-    assert snapshot.json()["permissions"]["roots"] == [
-        snapshot.json()["runtime_workspace"]
-    ]
+    assert snapshot.json()["permissions"]["roots"] == [snapshot.json()["runtime_workspace"]]
     assert "当前仅授权项目工作区" in script.text
     assert "恢复安全默认值" in page.text
     assert "permission-reset-safe" in script.text

@@ -278,18 +278,31 @@ class AgentGraph:
                 initial_state,
                 config=config,
             )
-        except Exception as exc:
-            recoverable = await self.checkpoints.has_checkpoint(
-                checkpoint_thread_id
-            )
+        except asyncio.CancelledError as exc:
+            recoverable = await self.checkpoints.has_checkpoint(checkpoint_thread_id)
             await self.checkpoints.record_run(
                 checkpoint_thread_id=checkpoint_thread_id,
                 conversation_thread_id=thread_id,
                 run_id=effective_run_id,
                 status="recoverable" if recoverable else "failed",
-                last_node=await self.checkpoints.latest_node(
-                    checkpoint_thread_id
-                ),
+                last_node=await self.checkpoints.latest_node(checkpoint_thread_id),
+            )
+            emitter.emit(
+                {
+                    "type": "run_failed",
+                    "error_type": type(exc).__name__,
+                    "message": "Run cancelled",
+                }
+            )
+            raise
+        except Exception as exc:
+            recoverable = await self.checkpoints.has_checkpoint(checkpoint_thread_id)
+            await self.checkpoints.record_run(
+                checkpoint_thread_id=checkpoint_thread_id,
+                conversation_thread_id=thread_id,
+                run_id=effective_run_id,
+                status="recoverable" if recoverable else "failed",
+                last_node=await self.checkpoints.latest_node(checkpoint_thread_id),
             )
             emitter.emit(
                 {
@@ -345,11 +358,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
     manager = ManagerAgent(
         model,
         provider,
-        tools=(
-            [*agent_tools, *workspace_tools]
-            if permissions["manager_access"]
-            else agent_tools
-        ),
+        tools=([*agent_tools, *workspace_tools] if permissions["manager_access"] else agent_tools),
         usage=usage,
     )
     agents: dict[str, AgentProtocol] = {
@@ -392,9 +401,8 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         emitter = run_context.event_emitter if run_context else None
         if emitter:
             emitter.emit({"type": "node_started", "node": "manager"})
-        scoped_input = (
-            state["user_input"]
-            + ProjectCatalog.render_context(state.get("project_context", {}))
+        scoped_input = state["user_input"] + ProjectCatalog.render_context(
+            state.get("project_context", {})
         )
         result = {"manager_result": manager.receive(scoped_input)}
         if emitter:
@@ -413,10 +421,10 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         if emitter:
             emitter.emit(
                 {
-                "type": "route_decided",
-                "task_type": decision.task_type,
-                "agent": decision.agent_name,
-                "reason": decision.reason,
+                    "type": "route_decided",
+                    "task_type": decision.task_type,
+                    "agent": decision.agent_name,
+                    "reason": decision.reason,
                 }
             )
             emitter.emit({"type": "node_finished", "node": "router"})
@@ -451,11 +459,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         emitter = run_context.event_emitter if run_context else None
         if emitter:
             emitter.emit({"type": "node_started", "node": selected})
-        callback = (
-            run_context.progress_callback
-            if run_context is not None
-            else None
-        )
+        callback = run_context.progress_callback if run_context is not None else None
         _safe_emit(
             callback,
             {
@@ -472,9 +476,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             "删除、任意命令、外部写操作等高风险动作必须经过运行时审批；"
             "审批被拒绝时换安全路径或说明阻塞，不得反复请求同一操作。"
         )
-        directive += ProjectCatalog.render_context(
-            state.get("project_context", {})
-        )
+        directive += ProjectCatalog.render_context(state.get("project_context", {}))
         if previous_verification.get("retry"):
             directive += f" 上轮验证未通过：{previous_verification['reason']}"
         try:
@@ -488,11 +490,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
                 directive,
                 callback,
                 run_id=run_context.run_id if run_context is not None else "",
-                approval_broker=(
-                    run_context.approval_broker
-                    if run_context is not None
-                    else None
-                ),
+                approval_broker=(run_context.approval_broker if run_context is not None else None),
             )
         except AgentRunCancelled:
             raise
@@ -513,10 +511,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
                         "summary": f"{type(exc).__name__}: {exc}"[:1000],
                     }
                 ],
-                "result": (
-                    f"执行未完成：{type(exc).__name__}。"
-                    "知知已自动重试并保留失败证据。"
-                ),
+                "result": (f"执行未完成：{type(exc).__name__}。知知已自动重试并保留失败证据。"),
             }
         result["route_reason"] = state["route_reason"]
         result["context_stats"] = bundle.stats.as_dict()
@@ -551,9 +546,9 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         if emitter:
             emitter.emit(
                 {
-                "type": "verification_completed",
-                "iteration": state["iteration"],
-                **verification,
+                    "type": "verification_completed",
+                    "iteration": state["iteration"],
+                    **verification,
                 }
             )
             emitter.emit({"type": "node_finished", "node": "verifier"})
@@ -576,11 +571,11 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             emitter.emit({"type": "node_finished", "node": "finalize"})
             emitter.emit(
                 {
-                "type": "run_summary",
-                "agent": state["selected_agent"],
-                "status": result.get("status"),
-                "iterations": state["iteration"],
-                "verification_status": verification.get("status"),
+                    "type": "run_summary",
+                    "agent": state["selected_agent"],
+                    "status": result.get("status"),
+                    "iterations": state["iteration"],
+                    "verification_status": verification.get("status"),
                 }
             )
         return {"final_result": result}
@@ -606,11 +601,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         builder.add_edge(agent_name, "verifier")
     builder.add_conditional_edges(
         "verifier",
-        lambda state: (
-            state["selected_agent"]
-            if state["verification"].get("retry")
-            else "finalize"
-        ),
+        lambda state: state["selected_agent"] if state["verification"].get("retry") else "finalize",
         {
             **{agent_name: agent_name for agent_name in agents},
             "finalize": "finalize",
@@ -634,9 +625,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             ],
             "knowledge_agent": [tool.name for tool in agent_tools],
             "creative_agent": [tool.name for tool in agent_tools],
-            "work_agent": [
-                tool.name for tool in [*agent_tools, *workspace_tools]
-            ],
+            "work_agent": [tool.name for tool in [*agent_tools, *workspace_tools]],
         },
         usage=usage,
         approval_broker=ApprovalBroker(

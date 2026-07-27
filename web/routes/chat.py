@@ -14,9 +14,6 @@ from ag_ui.core import (
     RunErrorEvent,
     RunFinishedEvent,
     StateSnapshotEvent,
-    TextMessageContentEvent,
-    TextMessageEndEvent,
-    TextMessageStartEvent,
 )
 from ag_ui.encoder import EventEncoder
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -105,8 +102,6 @@ def create_chat_router(services: AppServices) -> APIRouter:
         encoder = EventEncoder()
         runtime = services.container.runtime
         incoming_messages = _plain_messages(payload)
-        message_id = str(uuid4())
-
         async def event_stream():
             cancellation_event = Event()
             run_registry.register(payload.run_id, cancellation_event)
@@ -190,20 +185,6 @@ def create_chat_router(services: AppServices) -> APIRouter:
                 state = result_box["state"]
                 public_state = _serialize_state(state)
                 yield encoder.encode(StateSnapshotEvent(snapshot=public_state))
-                yield encoder.encode(
-                    TextMessageStartEvent(
-                        message_id=message_id,
-                        role="assistant",
-                        name=state["selected_agent"],
-                    )
-                )
-                yield encoder.encode(
-                    TextMessageContentEvent(
-                        message_id=message_id,
-                        delta=state["final_result"]["result"],
-                    )
-                )
-                yield encoder.encode(TextMessageEndEvent(message_id=message_id))
                 yield encoder.encode(
                     RunFinishedEvent(
                         thread_id=payload.thread_id,

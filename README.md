@@ -1,4 +1,4 @@
-# Bigbox-AI-Agent v0.3
+# Bigbox-AI-Agent v0.6
 
 Bigbox-AI-Agent 是一个面向个人使用的 AI 操作系统骨架。它以 AI 总管为入口，通过
 LangGraph 编排任务路由，调用知识库、工作执行或创意 Agent，并使用本地长期记忆记录
@@ -10,6 +10,7 @@ Kimi Code 的扩展边界。
 - AI 总管接收需求并建立任务上下文
 - Router 将任务分类为 `research`、`coding`、`writing`、`analysis` 或 `automation`
 - LangGraph 执行 Router、Planner、受控 Specialist、Verifier 与可恢复 Checkpoint
+- Specialist 草稿与最终回复分离；只有验证通过后的 Final Response 可对用户发消息
 - 两个以上显式独立交付物按稳定 subtask id 顺序执行；依赖步骤保持单任务
 - 四个职责明确的 Agent：总管、知识库、工作执行、创意
 - 用户资料、对话记录、知识文件三类本地记忆接口
@@ -38,11 +39,12 @@ flowchart TD
     Prepare --> Specialist
     Specialist --> Verifier["Verifier<br/>代码硬护栏优先"]
     Verifier -->|retry| Specialist
-    Verifier -->|单任务完成| Finalize["Finalize"]
+    Verifier -->|单任务完成| FinalResponse["Final Response<br/>唯一用户消息"]
     Verifier -->|子任务完成| Advance["Subtask Advance"]
     Advance -->|还有子任务| Prepare
     Advance -->|全部结束| Synthesize["Evidence Synthesis<br/>无工具"]
-    Synthesize --> Finalize
+    Synthesize --> FinalResponse
+    FinalResponse --> Finalize["Finalize"]
     Finalize --> Memory["JSONL / Session 事实源<br/>MemPalace 异步侧车"]
     Memory --> END([END])
     Specialist -.受控调用.-> Tools["Tools<br/>审批与最小权限"]
@@ -89,7 +91,9 @@ Bigbox-AI-Agent/
 │   └── settings.py
 ├── core/
 │   ├── agent.py
+│   ├── final_response.py
 │   ├── graph.py
+│   ├── outcomes.py
 │   └── router.py
 ├── agents/
 │   ├── manager_agent.py

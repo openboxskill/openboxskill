@@ -181,7 +181,8 @@ class CheckpointRuntime:
                     "manager": "start",
                     "router": "manager",
                     "planner": "router",
-                    "finalize": "verifier",
+                    "final_response": "verifier",
+                    "finalize": "final_response",
                 }.get(next_node, "planner")
         return None
 

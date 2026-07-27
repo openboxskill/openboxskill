@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import Event, Lock, Thread
 from typing import Any, TypedDict
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -27,6 +27,7 @@ from core.cancellation import (
     reset_cancellation,
 )
 from core.checkpoints import CheckpointRuntime
+from core.final_response import FinalResponseComposer
 from core.observability import (
     RunContext,
     RunEventEmitter,
@@ -39,6 +40,12 @@ from core.orchestrator import (
     bounded_subtask_result,
     decompose_independent_subtasks,
     synthesize_subtask_results,
+)
+from core.outcomes import (
+    ExecutionOutcome,
+    FinalResponseState,
+    execution_outcome_from_result,
+    verification_result,
 )
 from core.planner import AdaptivePlanner
 from core.projects import ProjectCatalog
@@ -79,6 +86,9 @@ class AgentState(TypedDict, total=False):
     incoming_messages: list[dict[str, str]]
     context_stats: dict[str, Any]
     final_result: dict[str, Any]
+    execution_outcome: ExecutionOutcome
+    execution_metadata: dict[str, Any]
+    final_response: FinalResponseState
     attachments: dict[str, Any]
     execution_plan: dict[str, Any]
     iteration: int
@@ -286,6 +296,14 @@ class AgentGraph:
                     "execution_trace": [],
                     "verification": {},
                     "final_result": {},
+                    "execution_outcome": {
+                        "status": "pending",
+                        "evidence": [],
+                        "draft": "",
+                        "tool_trace": [],
+                    },
+                    "execution_metadata": {},
+                    "final_response": {},
                     "execution_plan": {},
                     "project_context": project_context or {},
                     "subtasks": [],
@@ -406,6 +424,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         usage=usage,
         usage_provider=provider,
     )
+    final_response_composer = FinalResponseComposer(model, provider, usage)
     manager = ManagerAgent(
         model,
         provider,
@@ -558,6 +577,14 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             "iteration": 0,
             "verification": {},
             "final_result": {},
+            "execution_outcome": {
+                "status": "pending",
+                "evidence": [],
+                "draft": "",
+                "tool_trace": [],
+            },
+            "execution_metadata": {},
+            "final_response": {},
         }
 
     async def run_specialist(state: AgentState) -> AgentState:
@@ -632,10 +659,17 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             }
         result["route_reason"] = state["route_reason"]
         result["context_stats"] = bundle.stats.as_dict()
+        outcome = execution_outcome_from_result(result)
+        metadata = {
+            key: value
+            for key, value in result.items()
+            if key not in {"status", "result", "evidence", "tool_trace"}
+        }
         node_result = {
             "memory_context": bundle.long_term_memories,
             "context_stats": bundle.stats.as_dict(),
-            "final_result": result,
+            "execution_outcome": outcome,
+            "execution_metadata": metadata,
             "iteration": iteration,
             "execution_trace": [
                 *state.get("execution_trace", []),
@@ -662,7 +696,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             emitter.emit({"type": "node_started", "node": "verifier"})
         verification = await verifier.verify(
             state.get("active_execution_plan") or state["execution_plan"],
-            state["final_result"],
+            verification_result(state["execution_outcome"]),
             state["iteration"],
         )
         if emitter:
@@ -685,7 +719,9 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         subtasks = [dict(item) for item in state["subtasks"]]
         current = dict(subtasks[index])
         current["status"] = state["verification"]["status"]
-        current["result"] = bounded_subtask_result(state["final_result"])
+        current["result"] = bounded_subtask_result(
+            verification_result(state["execution_outcome"])
+        )
         current["verification"] = dict(state["verification"])
         current["verification"]["iteration"] = state["iteration"]
         subtasks[index] = current
@@ -710,18 +746,9 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         if emitter:
             emitter.emit({"type": "node_started", "node": "synthesize_evidence"})
         result = synthesize_subtask_results(state["subtasks"])
-        result.update(
-            {
-                "agent": state["selected_agent"],
-                "role": getattr(agents[state["selected_agent"]], "role", ""),
-                "task_type": state["task_type"],
-                "mode": provider,
-                "request": state["user_input"],
-                "tool_trace": [
-                    evidence for item in result["evidence"] for evidence in item["tool_evidence"]
-                ],
-            }
-        )
+        result["tool_trace"] = [
+            evidence for item in result["evidence"] for evidence in item["tool_evidence"]
+        ]
         incomplete = result["status"] == "incomplete"
         verification = {
             "status": "incomplete" if incomplete else "complete",
@@ -759,12 +786,69 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             )
             emitter.emit({"type": "node_finished", "node": "synthesize_evidence"})
         return {
-            "final_result": result,
+            "execution_outcome": execution_outcome_from_result(result),
+            "execution_metadata": {
+                "agent": state["selected_agent"],
+                "role": getattr(agents[state["selected_agent"]], "role", ""),
+                "task_type": state["task_type"],
+                "mode": provider,
+                "request": state["user_input"],
+                "subtasks": result["subtasks"],
+            },
             "verification": verification,
             "iteration": sum(
                 int(item.get("verification", {}).get("iteration", 1)) for item in state["subtasks"]
             ),
         }
+
+    async def final_response_node(state: AgentState) -> AgentState:
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "final_response"})
+        content, response_mode = await final_response_composer.compose(
+            request=state["user_input"],
+            task_type=state["task_type"],
+            outcome=state["execution_outcome"],
+            verification=state["verification"],
+        )
+        run_id = run_context.run_id if run_context else state["thread_id"]
+        message_id = str(uuid5(NAMESPACE_URL, f"bigbox:{run_id}:assistant"))
+        response: FinalResponseState = {
+            "message_id": message_id,
+            "content": content,
+        }
+        if emitter:
+            emitter.emit(
+                {
+                    "type": "assistant_message_started",
+                    "message_id": message_id,
+                    "agent": state["selected_agent"],
+                }
+            )
+            emitter.emit(
+                {
+                    "type": "assistant_delta",
+                    "message_id": message_id,
+                    "delta": content,
+                }
+            )
+            emitter.emit(
+                {
+                    "type": "assistant_message_finished",
+                    "message_id": message_id,
+                }
+            )
+            emitter.emit({"type": "node_finished", "node": "final_response"})
+        result = {
+            **state.get("execution_metadata", {}),
+            "status": state["execution_outcome"]["status"],
+            "evidence": state["execution_outcome"]["evidence"],
+            "tool_trace": state["execution_outcome"]["tool_trace"],
+            "result": content,
+            "final_response_mode": response_mode,
+        }
+        return {"final_response": response, "final_result": result}
 
     async def finalize_node(state: AgentState) -> AgentState:
         run_context = current_run_context()
@@ -803,6 +887,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
     builder.add_node("verifier", verifier_node)
     builder.add_node("subtask_advance", subtask_advance_node)
     builder.add_node("synthesize_evidence", synthesize_evidence_node)
+    builder.add_node("final_response", final_response_node)
     builder.add_node("finalize", finalize_node)
 
     builder.add_edge(START, "manager")
@@ -831,12 +916,16 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         lambda state: (
             (state.get("active_agent") or state["selected_agent"])
             if state["verification"].get("retry")
-            else ("subtask_advance" if len(state.get("subtasks", [])) > 1 else "finalize")
+            else (
+                "subtask_advance"
+                if len(state.get("subtasks", [])) > 1
+                else "final_response"
+            )
         ),
         {
             **{agent_name: agent_name for agent_name in agents},
             "subtask_advance": "subtask_advance",
-            "finalize": "finalize",
+            "final_response": "final_response",
         },
     )
     builder.add_conditional_edges(
@@ -851,7 +940,8 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             "synthesize_evidence": "synthesize_evidence",
         },
     )
-    builder.add_edge("synthesize_evidence", "finalize")
+    builder.add_edge("synthesize_evidence", "final_response")
+    builder.add_edge("final_response", "finalize")
     builder.add_edge("finalize", END)
 
     return AgentGraph(

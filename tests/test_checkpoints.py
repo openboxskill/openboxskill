@@ -11,6 +11,7 @@ from config.settings import Settings
 from core import verifier as verifier_module
 from core.agent import BaseAgent
 from core.checkpoints import CheckpointRuntime
+from core.final_response import FinalResponseComposer
 from core.graph import build_graph
 
 
@@ -168,6 +169,59 @@ def test_node_boundary_failure_resumes_without_repeating_specialist(
         )
         assert state["verification"]["status"] == "complete"
         assert specialist_calls == 1
+    finally:
+        runtime.shutdown()
+
+
+def test_final_response_failure_resumes_without_repeating_specialist(
+    monkeypatch,
+    tmp_path,
+):
+    original_arun = BaseAgent.arun
+    original_compose = FinalResponseComposer.compose
+    specialist_calls = 0
+    fail_once = True
+
+    async def counted_arun(self, *args, **kwargs):
+        nonlocal specialist_calls
+        specialist_calls += 1
+        return await original_arun(self, *args, **kwargs)
+
+    async def crashing_compose(self, **kwargs):
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            raise RuntimeError("final response crashed")
+        return await original_compose(self, **kwargs)
+
+    monkeypatch.setattr(BaseAgent, "arun", counted_arun)
+    monkeypatch.setattr(FinalResponseComposer, "compose", crashing_compose)
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+    try:
+        with pytest.raises(RuntimeError, match="final response crashed"):
+            runtime.invoke(
+                "分析方案",
+                thread_id="response-resume",
+                run_id="response-run",
+            )
+        assert specialist_calls == 1
+
+        events = []
+        state = runtime.invoke(
+            "分析方案",
+            thread_id="response-resume",
+            run_id="response-run",
+            progress_callback=events.append,
+        )
+        assert specialist_calls == 1
+        assert state["final_response"]["content"]
+        assert sum(event["type"] == "assistant_delta" for event in events) == 1
     finally:
         runtime.shutdown()
 

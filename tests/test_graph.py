@@ -64,6 +64,62 @@ def test_graph_emits_route_decision_before_run_summary(tmp_path: Path):
     assert all(event["timestamp"] for event in events)
 
 
+def test_retry_draft_is_never_emitted_as_an_assistant_answer(
+    monkeypatch,
+    tmp_path: Path,
+):
+    calls = 0
+    events = []
+
+    async def retry_then_complete(self, request, task_type, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        failed = calls == 1
+        return {
+            "status": "error" if failed else "success",
+            "agent": self.name,
+            "role": self.role,
+            "task_type": task_type,
+            "mode": "qwen",
+            "request": request,
+            "memory_hits": 0,
+            "tool_trace": [
+                {
+                    "name": "write_workspace_file",
+                    "success": not failed,
+                    "summary": "failed" if failed else "written",
+                }
+            ],
+            "result": "不可见的失败草稿" if failed else "已经修复并验证",
+        }
+
+    monkeypatch.setattr(BaseAgent, "arun", retry_then_complete)
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+    try:
+        state = runtime.invoke(
+            "修复 Python bug",
+            run_id="verified-answer",
+            progress_callback=events.append,
+        )
+    finally:
+        runtime.shutdown()
+
+    deltas = [event for event in events if event["type"] == "assistant_delta"]
+    assert calls == 2
+    assert len(deltas) == 1
+    assert deltas[0]["delta"] == "已经修复并验证"
+    assert "不可见的失败草稿" not in str(events)
+    assert state["execution_outcome"]["draft"] == "已经修复并验证"
+    assert state["final_response"]["content"] == "已经修复并验证"
+    assert state["final_response"]["message_id"] == deltas[0]["message_id"]
+
+
 def test_runtime_only_approval_context_does_not_enter_graph_state(tmp_path):
     runtime = build_graph(
         Settings(

@@ -30,6 +30,22 @@ def test_sse_buffer_bounds_and_coalesces_ordinary_events():
     asyncio.run(exercise())
 
 
+def test_sse_buffer_never_drops_final_response_events():
+    async def exercise():
+        buffer = SseEventBuffer(max_events=1)
+        buffer.offer({"type": "tool_started", "index": 0})
+        buffer.offer({"type": "assistant_message_started", "message_id": "answer"})
+        buffer.offer({"type": "assistant_delta", "message_id": "answer", "delta": "ok"})
+        buffer.offer({"type": "assistant_message_finished", "message_id": "answer"})
+
+        assert (await buffer.get())["type"] == "tool_started"
+        assert (await buffer.get())["type"] == "assistant_message_started"
+        assert (await buffer.get())["type"] == "assistant_delta"
+        assert (await buffer.get())["type"] == "assistant_message_finished"
+
+    asyncio.run(exercise())
+
+
 def test_run_registry_cancels_and_reaps_all_tasks():
     async def exercise():
         registry = RunRegistry()

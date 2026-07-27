@@ -11,6 +11,9 @@ from ag_ui.core import (
     RunStartedEvent,
     StepFinishedEvent,
     StepStartedEvent,
+    TextMessageContentEvent,
+    TextMessageEndEvent,
+    TextMessageStartEvent,
 )
 from ag_ui.encoder import EventEncoder
 
@@ -20,6 +23,9 @@ _CRITICAL_EVENT_TYPES = {
     "approval_resolved",
     "run_failed",
     "run_summary",
+    "assistant_message_started",
+    "assistant_delta",
+    "assistant_message_finished",
 }
 
 
@@ -97,6 +103,19 @@ def encode_graph_event(
         output = CustomEvent(name="bigbox.plan", value=event["plan"])
     elif event_type == "verification_completed":
         output = CustomEvent(name="bigbox.verification", value=event)
+    elif event_type == "assistant_message_started":
+        output = TextMessageStartEvent(
+            message_id=event["message_id"],
+            role="assistant",
+            name=event.get("agent"),
+        )
+    elif event_type == "assistant_delta":
+        output = TextMessageContentEvent(
+            message_id=event["message_id"],
+            delta=event["delta"],
+        )
+    elif event_type == "assistant_message_finished":
+        output = TextMessageEndEvent(message_id=event["message_id"])
     else:
         event_name = {
             "approval_required": "bigbox.approval_request",

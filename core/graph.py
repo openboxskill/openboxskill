@@ -19,7 +19,7 @@ from context.engine import ContextEngine
 from context.session_store import SessionStore
 from core.agent import AgentProtocol, create_chat_model
 from core.approval import ApprovalBroker
-from core.autonomy import build_execution_plan, verify_execution
+from core.autonomy import verify_execution
 from core.cancellation import (
     AgentRunCancelled,
     bind_cancellation,
@@ -34,6 +34,7 @@ from core.observability import (
     current_run_context,
     reset_run_context,
 )
+from core.planner import AdaptivePlanner
 from core.projects import ProjectCatalog
 from core.router import AdaptiveRouter
 from core.structured import create_decision_model
@@ -365,6 +366,24 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
     agent_tools = build_agent_tools(settings)
     workspace_tools = build_workspace_tools(settings)
     permissions = CapabilityManager().snapshot()["permissions"]
+    capabilities = {
+        "manager_agent": [
+            tool.name
+            for tool in (
+                [*agent_tools, *workspace_tools] if permissions["manager_access"] else agent_tools
+            )
+        ],
+        "knowledge_agent": [tool.name for tool in agent_tools],
+        "creative_agent": [tool.name for tool in agent_tools],
+        "work_agent": [tool.name for tool in [*agent_tools, *workspace_tools]],
+    }
+    planner = AdaptivePlanner(
+        mode=settings.planner_mode,
+        decision_model=decision_model,
+        timeout_seconds=settings.decision_timeout_seconds,
+        usage=usage,
+        usage_provider=provider,
+    )
     manager = ManagerAgent(
         model,
         provider,
@@ -453,7 +472,11 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         emitter = run_context.event_emitter if run_context else None
         if emitter:
             emitter.emit({"type": "node_started", "node": "planner"})
-        plan = build_execution_plan(state["user_input"], state["task_type"])
+        plan = await planner.plan(
+            state["user_input"],
+            state["task_type"],
+            capabilities[state["selected_agent"]],
+        )
         if emitter:
             emitter.emit({"type": "plan_ready", "plan": plan})
             emitter.emit({"type": "node_finished", "node": "planner"})
@@ -628,19 +651,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         graph_builder=builder,
         memory=memory,
         context_engine=context_engine,
-        capabilities={
-            "manager_agent": [
-                tool.name
-                for tool in (
-                    [*agent_tools, *workspace_tools]
-                    if permissions["manager_access"]
-                    else agent_tools
-                )
-            ],
-            "knowledge_agent": [tool.name for tool in agent_tools],
-            "creative_agent": [tool.name for tool in agent_tools],
-            "work_agent": [tool.name for tool in [*agent_tools, *workspace_tools]],
-        },
+        capabilities=capabilities,
         usage=usage,
         approval_broker=ApprovalBroker(
             timeout_seconds=settings.approval_timeout_seconds,

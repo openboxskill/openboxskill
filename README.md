@@ -197,6 +197,7 @@ Copy-Item .env.example .env
 | `ROUTER_MODE` | `rule`、`shadow` 或 `llm`；默认 shadow 但本地模型强制规则回退 | 否 |
 | `ROUTER_CONFIDENCE_FLOOR` | LLM 路由生效的最低置信度，默认 0.60 | 否 |
 | `DECISION_TIMEOUT_SECONDS` | 单次结构化决策的统一超时，默认 15 秒 | 否 |
+| `PLANNER_MODE` | `rule`、`auto` 或 `llm`；默认仅复杂任务使用 LLM | 否 |
 | `SSE_QUEUE_MAX_EVENTS` | SSE 普通进度事件缓冲上限，默认 256 | 否 |
 | `RUN_CANCEL_TIMEOUT_SECONDS` | 断连或关闭时等待 run 回收的秒数，默认 5 | 否 |
 | `MEMORY_BACKEND` | `auto`、`local` 或 `mempalace` | 否 |

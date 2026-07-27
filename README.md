@@ -9,7 +9,8 @@ Kimi Code 的扩展边界。
 
 - AI 总管接收需求并建立任务上下文
 - Router 将任务分类为 `research`、`coding`、`writing`、`analysis` 或 `automation`
-- LangGraph 执行 `START -> Manager -> Router -> Sub Agent -> END`
+- LangGraph 执行 Router、Planner、受控 Specialist、Verifier 与可恢复 Checkpoint
+- 两个以上显式独立交付物按稳定 subtask id 顺序执行；依赖步骤保持单任务
 - 四个职责明确的 Agent：总管、知识库、工作执行、创意
 - 用户资料、对话记录、知识文件三类本地记忆接口
 - 独立 MemPalace 个人记忆侧车、异步归档与分层语义召回
@@ -30,14 +31,23 @@ Kimi Code 的扩展边界。
 flowchart TD
     START([START]) --> Manager["Manager Agent<br/>接收与理解需求"]
     Manager --> Router["Agent Router<br/>任务分类"]
-    Router -->|research / analysis| Knowledge["Knowledge Agent"]
-    Router -->|coding / automation| Work["Work Agent"]
-    Router -->|writing| Creative["Creative Agent"]
-    Knowledge --> Memory["Memory Manager<br/>MemPalace + Local JSONL"]
-    Work --> Tools["Tools<br/>Codex / Factory.ai / Kimi / Cursor Cloud / n8n"]
-    Creative --> Memory
+    Router --> Planner["Planner<br/>规则 / 复杂度门控 LLM"]
+    Planner --> Decompose{"多个独立交付物？"}
+    Decompose -->|否| Specialist["Specialist Agent"]
+    Decompose -->|是| Prepare["顺序 Subtask Prepare"]
+    Prepare --> Specialist
+    Specialist --> Verifier["Verifier<br/>代码硬护栏优先"]
+    Verifier -->|retry| Specialist
+    Verifier -->|单任务完成| Finalize["Finalize"]
+    Verifier -->|子任务完成| Advance["Subtask Advance"]
+    Advance -->|还有子任务| Prepare
+    Advance -->|全部结束| Synthesize["Evidence Synthesis<br/>无工具"]
+    Synthesize --> Finalize
+    Finalize --> Memory["JSONL / Session 事实源<br/>MemPalace 异步侧车"]
     Memory --> END([END])
-    Tools --> END
+    Specialist -.受控调用.-> Tools["Tools<br/>审批与最小权限"]
+    Router -.节点边界.-> Checkpoint["Async SQLite Checkpoint"]
+    Verifier -.节点边界.-> Checkpoint
 ```
 
 LangGraph 提供有状态工作流编排；LangChain 负责模型、消息和工具连接。Qwen 使用

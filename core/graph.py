@@ -19,6 +19,7 @@ from context.engine import ContextEngine
 from context.session_store import SessionStore
 from core.agent import AgentProtocol, create_chat_model
 from core.approval import ApprovalBroker
+from core.autonomy import build_execution_plan
 from core.cancellation import (
     AgentRunCancelled,
     bind_cancellation,
@@ -32,6 +33,12 @@ from core.observability import (
     bind_run_context,
     current_run_context,
     reset_run_context,
+)
+from core.orchestrator import (
+    SubtaskState,
+    bounded_subtask_result,
+    decompose_independent_subtasks,
+    synthesize_subtask_results,
 )
 from core.planner import AdaptivePlanner
 from core.projects import ProjectCatalog
@@ -78,6 +85,12 @@ class AgentState(TypedDict, total=False):
     execution_trace: list[dict[str, Any]]
     verification: dict[str, Any]
     project_context: dict[str, Any]
+    subtasks: list[SubtaskState]
+    subtask_index: int
+    active_request: str
+    active_task_type: str
+    active_agent: str
+    active_execution_plan: dict[str, Any]
 
 
 @dataclass(slots=True)
@@ -219,7 +232,7 @@ class AgentGraph:
         await self.astart()
         prior_status = await self.checkpoints.get_status(checkpoint_thread_id)
         config = {
-            "recursion_limit": 40,
+            "recursion_limit": 100,
             "configurable": {"thread_id": checkpoint_thread_id},
         }
         if prior_status and prior_status["status"] == "complete":
@@ -275,6 +288,8 @@ class AgentGraph:
                     "final_result": {},
                     "execution_plan": {},
                     "project_context": project_context or {},
+                    "subtasks": [],
+                    "subtask_index": 0,
                 }
             )
             state: AgentState = await self.graph.ainvoke(
@@ -489,13 +504,71 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             emitter.emit({"type": "node_finished", "node": "planner"})
         return {"execution_plan": plan}
 
+    async def decompose_node(state: AgentState) -> AgentState:
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "decompose"})
+        subtasks = decompose_independent_subtasks(state["user_input"])
+        if emitter:
+            emitter.emit(
+                {
+                    "type": "subtasks_decomposed",
+                    "count": len(subtasks),
+                    "subtasks": [
+                        {
+                            "id": item["id"],
+                            "request": item["request"],
+                            "task_type": item["task_type"],
+                            "agent": item["agent"],
+                        }
+                        for item in subtasks
+                    ],
+                }
+            )
+            emitter.emit({"type": "node_finished", "node": "decompose"})
+        return {"subtasks": subtasks, "subtask_index": 0}
+
+    async def subtask_prepare_node(state: AgentState) -> AgentState:
+        index = state["subtask_index"]
+        subtask = state["subtasks"][index]
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "subtask_prepare"})
+        active_plan = build_execution_plan(
+            subtask["request"],
+            subtask["task_type"],
+        )
+        if emitter:
+            emitter.emit(
+                {
+                    "type": "subtask_started",
+                    "subtask_id": subtask["id"],
+                    "subtask_index": index,
+                    "agent": subtask["agent"],
+                }
+            )
+            emitter.emit({"type": "node_finished", "node": "subtask_prepare"})
+        return {
+            "active_request": subtask["request"],
+            "active_task_type": subtask["task_type"],
+            "active_agent": subtask["agent"],
+            "active_execution_plan": active_plan,
+            "iteration": 0,
+            "verification": {},
+            "final_result": {},
+        }
+
     async def run_specialist(state: AgentState) -> AgentState:
-        selected = state["selected_agent"]
+        selected = state.get("active_agent") or state["selected_agent"]
+        request = state.get("active_request") or state["user_input"]
+        task_type = state.get("active_task_type") or state["task_type"]
         bundle = context_engine.assemble(
             thread_id=state["thread_id"],
-            query=state["user_input"],
+            query=request,
             agent=selected,
-            task_type=state["task_type"],
+            task_type=task_type,
             incoming_messages=state["incoming_messages"],
         )
         iteration = int(state.get("iteration", 0)) + 1
@@ -513,7 +586,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             },
         )
         previous_verification = state.get("verification") or {}
-        plan = state["execution_plan"]
+        plan = state.get("active_execution_plan") or state["execution_plan"]
         directive = (
             f"执行计划：{'；'.join(plan['steps'])}。"
             "直接推进低风险、已授权操作，不要把可执行步骤推回给用户。"
@@ -525,8 +598,8 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             directive += f" 上轮验证未通过：{previous_verification['reason']}"
         try:
             result = await agents[selected].arun(
-                state["user_input"],
-                state["task_type"],
+                request,
+                task_type,
                 bundle.long_term_memories,
                 bundle.recent_messages,
                 bundle.rendered,
@@ -543,9 +616,9 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
                 "status": "error",
                 "agent": selected,
                 "role": getattr(agents[selected], "role", selected),
-                "task_type": state["task_type"],
+                "task_type": task_type,
                 "mode": provider,
-                "request": state["user_input"],
+                "request": request,
                 "memory_hits": len(bundle.long_term_memories),
                 "tool_trace": [
                     {
@@ -569,6 +642,11 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
                 {
                     "iteration": iteration,
                     "agent": selected,
+                    "subtask_id": (
+                        state["subtasks"][state["subtask_index"]]["id"]
+                        if len(state.get("subtasks", [])) > 1
+                        else None
+                    ),
                     "tools": result.get("tool_trace", []),
                 },
             ],
@@ -583,7 +661,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         if emitter:
             emitter.emit({"type": "node_started", "node": "verifier"})
         verification = await verifier.verify(
-            state["execution_plan"],
+            state.get("active_execution_plan") or state["execution_plan"],
             state["final_result"],
             state["iteration"],
         )
@@ -597,6 +675,96 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             )
             emitter.emit({"type": "node_finished", "node": "verifier"})
         return {"verification": verification}
+
+    async def subtask_advance_node(state: AgentState) -> AgentState:
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "subtask_advance"})
+        index = state["subtask_index"]
+        subtasks = [dict(item) for item in state["subtasks"]]
+        current = dict(subtasks[index])
+        current["status"] = state["verification"]["status"]
+        current["result"] = bounded_subtask_result(state["final_result"])
+        current["verification"] = dict(state["verification"])
+        current["verification"]["iteration"] = state["iteration"]
+        subtasks[index] = current
+        if emitter:
+            emitter.emit(
+                {
+                    "type": "subtask_finished",
+                    "subtask_id": current["id"],
+                    "subtask_index": index,
+                    "status": current["status"],
+                }
+            )
+            emitter.emit({"type": "node_finished", "node": "subtask_advance"})
+        return {
+            "subtasks": subtasks,
+            "subtask_index": index + 1,
+        }
+
+    async def synthesize_evidence_node(state: AgentState) -> AgentState:
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "synthesize_evidence"})
+        result = synthesize_subtask_results(state["subtasks"])
+        result.update(
+            {
+                "agent": state["selected_agent"],
+                "role": getattr(agents[state["selected_agent"]], "role", ""),
+                "task_type": state["task_type"],
+                "mode": provider,
+                "request": state["user_input"],
+                "tool_trace": [
+                    evidence for item in result["evidence"] for evidence in item["tool_evidence"]
+                ],
+            }
+        )
+        incomplete = result["status"] == "incomplete"
+        verification = {
+            "status": "incomplete" if incomplete else "complete",
+            "reason": (
+                "至少一个子任务未完成，已在结果中明确披露"
+                if incomplete
+                else "所有独立子任务均已完成"
+            ),
+            "retry": False,
+            "verification_mode": "subtask_aggregate",
+        }
+        try:
+            usage.record(
+                provider,
+                "synthesizer",
+                success=True,
+                duration_ms=0,
+            )
+        except Exception as exc:  # noqa: BLE001 - observability cannot break synthesis
+            if emitter:
+                emitter.emit(
+                    {
+                        "type": "usage_record_failed",
+                        "kind": "synthesizer",
+                        "error_type": type(exc).__name__,
+                    }
+                )
+        if emitter:
+            emitter.emit(
+                {
+                    "type": "subtasks_synthesized",
+                    "count": len(state["subtasks"]),
+                    "status": verification["status"],
+                }
+            )
+            emitter.emit({"type": "node_finished", "node": "synthesize_evidence"})
+        return {
+            "final_result": result,
+            "verification": verification,
+            "iteration": sum(
+                int(item.get("verification", {}).get("iteration", 1)) for item in state["subtasks"]
+            ),
+        }
 
     async def finalize_node(state: AgentState) -> AgentState:
         run_context = current_run_context()
@@ -628,29 +796,62 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
     builder.add_node("manager", manager_node)
     builder.add_node("router", router_node)
     builder.add_node("planner", planner_node)
+    builder.add_node("decompose", decompose_node)
+    builder.add_node("subtask_prepare", subtask_prepare_node)
     for agent_name in agents:
         builder.add_node(agent_name, run_specialist)
     builder.add_node("verifier", verifier_node)
+    builder.add_node("subtask_advance", subtask_advance_node)
+    builder.add_node("synthesize_evidence", synthesize_evidence_node)
     builder.add_node("finalize", finalize_node)
 
     builder.add_edge(START, "manager")
     builder.add_edge("manager", "router")
     builder.add_edge("router", "planner")
+    builder.add_edge("planner", "decompose")
     builder.add_conditional_edges(
-        "planner",
-        lambda state: state["selected_agent"],
+        "decompose",
+        lambda state: (
+            "subtask_prepare" if len(state.get("subtasks", [])) > 1 else state["selected_agent"]
+        ),
+        {
+            "subtask_prepare": "subtask_prepare",
+            **{agent_name: agent_name for agent_name in agents},
+        },
+    )
+    builder.add_conditional_edges(
+        "subtask_prepare",
+        lambda state: state["active_agent"],
         {agent_name: agent_name for agent_name in agents},
     )
     for agent_name in agents:
         builder.add_edge(agent_name, "verifier")
     builder.add_conditional_edges(
         "verifier",
-        lambda state: state["selected_agent"] if state["verification"].get("retry") else "finalize",
+        lambda state: (
+            (state.get("active_agent") or state["selected_agent"])
+            if state["verification"].get("retry")
+            else ("subtask_advance" if len(state.get("subtasks", [])) > 1 else "finalize")
+        ),
         {
             **{agent_name: agent_name for agent_name in agents},
+            "subtask_advance": "subtask_advance",
             "finalize": "finalize",
         },
     )
+    builder.add_conditional_edges(
+        "subtask_advance",
+        lambda state: (
+            "subtask_prepare"
+            if state["subtask_index"] < len(state["subtasks"])
+            else "synthesize_evidence"
+        ),
+        {
+            "subtask_prepare": "subtask_prepare",
+            "synthesize_evidence": "synthesize_evidence",
+        },
+    )
+    builder.add_edge("synthesize_evidence", "finalize")
     builder.add_edge("finalize", END)
 
     return AgentGraph(

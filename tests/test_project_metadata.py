@@ -25,7 +25,7 @@ def test_windows_ci_matches_local_baseline_commands() -> None:
     assert '"3.13"' in workflow
     assert "python -m ruff check ." in workflow
     assert (
-        "core agents config memory tools context capabilities web usage"
+        "core agents config memory tools context capabilities web usage evals"
         in workflow
     )
     assert "python -m pytest -q" in workflow

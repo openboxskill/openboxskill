@@ -58,7 +58,7 @@ python -m pytest -q
 python -m ruff check .
 # All checks passed
 
-python -m compileall -q core agents config memory tools context capabilities web usage
+python -m compileall -q core agents config memory tools context capabilities web usage evals
 # exit 0
 ```
 
@@ -313,7 +313,7 @@ v0.7 Curated Knowledge、MCP 与发布
 python -m pytest -q <本 Phase 相关测试>
 python -m pytest -q
 python -m ruff check .
-python -m compileall -q core agents config memory tools context capabilities web usage
+python -m compileall -q core agents config memory tools context capabilities web usage evals
 ```
 
 涉及 CLI/runtime 的 Phase 追加：
@@ -467,7 +467,7 @@ python: ["3.11", "3.13"]
 2. setup-python，启用 pip cache；
 3. `pip install -e ".[dev]"`；
 4. `python -m ruff check .`；
-5. `python -m compileall -q core agents config memory tools context capabilities web usage`；
+5. `python -m compileall -q core agents config memory tools context capabilities web usage evals`；
 6. `python -m pytest -q`。
 
 Linux 兼容检查放为独立、允许失败的观察 job；在 v0.7 前不把 Linux 宣称为支持平台。
@@ -547,8 +547,8 @@ tests/
 ### Runner 模式
 
 ```powershell
-python evals/runner.py --mode rule
-python evals/runner.py --mode shadow --output evals/reports/shadow.json
+python -m evals.runner --mode rule
+python -m evals.runner --mode shadow --output evals/reports/shadow.json
 ```
 
 首版只执行 Router 和规则 Plan，不调用真实工具。

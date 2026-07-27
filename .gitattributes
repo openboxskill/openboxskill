@@ -1,5 +1,8 @@
 * text=auto
 
+.gitattributes text eol=lf
+.gitignore text eol=lf
+*.gitkeep text eol=lf
 *.bat text eol=crlf
 
 *.css text eol=lf
@@ -7,6 +10,7 @@
 *.html text eol=lf
 *.js text eol=lf
 *.json text eol=lf
+*.jsonl text eol=lf
 *.kt text eol=lf
 *.kts text eol=lf
 *.md text eol=lf

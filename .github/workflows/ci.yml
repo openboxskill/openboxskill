@@ -45,7 +45,7 @@ jobs:
       - name: Compile
         run: >-
           python -m compileall -q
-          core agents config memory tools context capabilities web usage
+          core agents config memory tools context capabilities web usage evals
 
       - name: Test
         run: python -m pytest -q
@@ -73,5 +73,5 @@ jobs:
       - name: Run baseline verification
         run: |
           python -m ruff check .
-          python -m compileall -q core agents config memory tools context capabilities web usage
+          python -m compileall -q core agents config memory tools context capabilities web usage evals
           python -m pytest -q

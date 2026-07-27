@@ -410,11 +410,21 @@ registry.register_function(
 ```powershell
 python -m pytest -q
 python -m ruff check .
-python -m compileall -q core agents config memory tools context capabilities web usage
+python -m compileall -q core agents config memory tools context capabilities web usage evals
 ```
 
 `.github/workflows/ci.yml` 在 `windows-latest` 的 Python 3.11 与 3.13 上执行同一组必过命令。
 Linux/Python 3.13 目前只作为非阻断观察任务，不代表项目已经正式支持 Linux。
+
+决策规则的可重复评测：
+
+```powershell
+python -m evals.runner --mode rule
+python -m evals.runner --mode rule --output evals/reports/rule.json
+```
+
+首批 38 条人工期望和解释见 `evals/`。生成的 report 含请求文本和时效性指标，默认不进入
+Git；LLM shadow 尚未实现时会明确返回 `status="unavailable"`，不会伪造在线评测结果。
 
 ## v0.1 边界与下一步
 

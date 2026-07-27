@@ -47,3 +47,7 @@ attachments/data/
 # Runtime logs may contain prompts, tool traces, paths, and provider metadata.
 logs/*
 !logs/.gitkeep
+
+# Evaluation reports contain prompts and time-specific decision measurements.
+evals/reports/*
+!evals/reports/.gitkeep

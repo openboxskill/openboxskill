@@ -410,8 +410,11 @@ registry.register_function(
 ```powershell
 python -m pytest -q
 python -m ruff check .
-python -m compileall -q core agents config memory tools
+python -m compileall -q core agents config memory tools context capabilities web usage
 ```
+
+`.github/workflows/ci.yml` 在 `windows-latest` 的 Python 3.11 与 3.13 上执行同一组必过命令。
+Linux/Python 3.13 目前只作为非阻断观察任务，不代表项目已经正式支持 Linux。
 
 ## v0.1 边界与下一步
 

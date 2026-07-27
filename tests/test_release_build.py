@@ -26,7 +26,32 @@ def test_pyinstaller_artifact_is_versioned_and_bundles_version_source() -> None:
 
     assert 'artifact_name = f"Bigbox-AI-Agent-{APP_VERSION}"' in spec
     assert '("pyproject.toml", ".")' in spec
+    assert '"tiktoken_ext.openai_public"' in spec
     assert "name=artifact_name" in spec
+
+
+def test_smoke_test_is_deterministic_and_offline(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    artifact = tmp_path / "Bigbox-AI-Agent-0.7.0"
+    artifact.mkdir()
+    (artifact / f"{artifact.name}.exe").write_bytes(b"binary")
+    observed = {}
+
+    def fake_run(arguments, **kwargs):
+        observed["arguments"] = arguments
+        observed["kwargs"] = kwargs
+
+    monkeypatch.setattr(build_release, "_run", fake_run)
+
+    build_release.smoke_test(artifact)
+
+    assert observed["arguments"][-2:] == ["--once", "只回复 release-smoke"]
+    assert observed["kwargs"]["env"]["LLM_PROVIDER"] == "local"
+    assert observed["kwargs"]["env"]["ENABLE_MCP_TOOLS"] == "false"
+    assert observed["kwargs"]["env"]["ENABLE_MEMPALACE"] == "false"
+    assert observed["kwargs"]["env"]["ENABLE_QDRANT_KNOWLEDGE"] == "false"
 
 
 def test_manifest_records_relative_paths_sizes_and_hashes(

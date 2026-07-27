@@ -30,6 +30,7 @@ a = Analysis(
         "uvicorn.loops.asyncio",
         "uvicorn.protocols.http.h11_impl",
         "uvicorn.protocols.websockets.websockets_impl",
+        "tiktoken_ext.openai_public",
     ],
     hookspath=[],
     hooksconfig={},

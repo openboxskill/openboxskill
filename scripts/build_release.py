@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -28,6 +29,7 @@ def _run(
     *,
     timeout: float | None = None,
     capture: bool = False,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         arguments,
@@ -36,6 +38,7 @@ def _run(
         text=True,
         timeout=timeout,
         capture_output=capture,
+        env=env,
     )
 
 
@@ -125,6 +128,15 @@ def smoke_test(artifact: Path) -> None:
     executable = artifact / f"{artifact.name}.exe"
     if not executable.is_file():
         raise RuntimeError(f"Packaged executable is missing: {executable}")
+    smoke_env = os.environ.copy()
+    smoke_env.update(
+        {
+            "ENABLE_MCP_TOOLS": "false",
+            "ENABLE_MEMPALACE": "false",
+            "ENABLE_QDRANT_KNOWLEDGE": "false",
+            "LLM_PROVIDER": "local",
+        }
+    )
     _run(
         [
             str(executable),
@@ -133,6 +145,7 @@ def smoke_test(artifact: Path) -> None:
         ],
         timeout=180,
         capture=True,
+        env=smoke_env,
     )
 
 

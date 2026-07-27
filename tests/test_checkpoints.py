@@ -178,7 +178,7 @@ def test_final_response_failure_resumes_without_repeating_specialist(
     tmp_path,
 ):
     original_arun = BaseAgent.arun
-    original_compose = FinalResponseComposer.compose
+    original_stream = FinalResponseComposer.stream
     specialist_calls = 0
     fail_once = True
 
@@ -187,15 +187,15 @@ def test_final_response_failure_resumes_without_repeating_specialist(
         specialist_calls += 1
         return await original_arun(self, *args, **kwargs)
 
-    async def crashing_compose(self, **kwargs):
+    async def crashing_stream(self, **kwargs):
         nonlocal fail_once
         if fail_once:
             fail_once = False
             raise RuntimeError("final response crashed")
-        return await original_compose(self, **kwargs)
+        return await original_stream(self, **kwargs)
 
     monkeypatch.setattr(BaseAgent, "arun", counted_arun)
-    monkeypatch.setattr(FinalResponseComposer, "compose", crashing_compose)
+    monkeypatch.setattr(FinalResponseComposer, "stream", crashing_stream)
     runtime = build_graph(
         Settings(
             _env_file=None,

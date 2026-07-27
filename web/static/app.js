@@ -558,8 +558,23 @@ async function runCommand(message) {
     "BIGBOX",
     submittedAttachments.length ? "正在读取附件并处理…" : "正在思考…",
   );
+  let streamText = "";
   let answerStarted = false;
   let cancelled = false;
+  let streamRenderFrame = null;
+  const renderStreamText = () => {
+    streamRenderFrame = null;
+    if (!streamMessage) return;
+    const streamBody = streamMessage.querySelector(".markdown-content");
+    streamBody.dataset.raw = streamText;
+    streamBody.innerHTML = renderMarkdown(streamText);
+    scrollConversationToBottom();
+  };
+  const scheduleStreamRender = () => {
+    if (streamRenderFrame === null) {
+      streamRenderFrame = requestAnimationFrame(renderStreamText);
+    }
+  };
   conversationMessages.push({
     id: crypto.randomUUID(),
     role: "user",
@@ -606,7 +621,6 @@ async function runCommand(message) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    let streamText = "";
     let finalState = null;
     while (true) {
       const {value, done} = await reader.read();
@@ -687,10 +701,12 @@ async function runCommand(message) {
           answerStarted = true;
         } else if (event.type === "TEXT_MESSAGE_CONTENT" && streamMessage) {
           streamText += event.delta;
-          const streamBody = streamMessage.querySelector(".markdown-content");
-          streamBody.dataset.raw = streamText;
-          streamBody.innerHTML = renderMarkdown(streamText);
-          scrollConversationToBottom();
+          scheduleStreamRender();
+        } else if (event.type === "TEXT_MESSAGE_END") {
+          if (streamRenderFrame !== null) {
+            cancelAnimationFrame(streamRenderFrame);
+          }
+          renderStreamText();
         } else if (event.type === "RUN_ERROR") {
           if (event.code === "cancelled") {
             cancelled = true;
@@ -700,6 +716,13 @@ async function runCommand(message) {
             streamBody.innerHTML = renderMarkdown(streamText);
             answerStarted = true;
           } else {
+            if (answerStarted && streamText) {
+              streamText += "\n\n> 回复中断，可重试。";
+              if (streamRenderFrame !== null) {
+                cancelAnimationFrame(streamRenderFrame);
+              }
+              renderStreamText();
+            }
             throw new Error(event.message);
           }
         } else if (event.type === "RUN_FINISHED") {
@@ -724,6 +747,9 @@ async function runCommand(message) {
     elements.runState.textContent = "执行失败";
     ["manager", "router", "plan", "agent", "verify"].forEach((name) => setStep(name, ""));
   } finally {
+    if (streamRenderFrame !== null) {
+      cancelAnimationFrame(streamRenderFrame);
+    }
     clearInterval(progressTicker);
     activeRunId = null;
     elements.stopRun.hidden = true;

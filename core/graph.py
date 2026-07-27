@@ -17,7 +17,7 @@ from capabilities.manager import CapabilityManager
 from config.settings import Settings, get_settings
 from context.engine import ContextEngine
 from context.session_store import SessionStore
-from core.agent import AgentProtocol, create_chat_model
+from core.agent import AgentProtocol, create_chat_model, extract_text_content
 from core.approval import ApprovalBroker
 from core.autonomy import build_execution_plan
 from core.cancellation import (
@@ -806,18 +806,8 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         emitter = run_context.event_emitter if run_context else None
         if emitter:
             emitter.emit({"type": "node_started", "node": "final_response"})
-        content, response_mode = await final_response_composer.compose(
-            request=state["user_input"],
-            task_type=state["task_type"],
-            outcome=state["execution_outcome"],
-            verification=state["verification"],
-        )
         run_id = run_context.run_id if run_context else state["thread_id"]
         message_id = str(uuid5(NAMESPACE_URL, f"bigbox:{run_id}:assistant"))
-        response: FinalResponseState = {
-            "message_id": message_id,
-            "content": content,
-        }
         if emitter:
             emitter.emit(
                 {
@@ -826,13 +816,30 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
                     "agent": state["selected_agent"],
                 }
             )
-            emitter.emit(
-                {
-                    "type": "assistant_delta",
-                    "message_id": message_id,
-                    "delta": content,
-                }
-            )
+
+        def emit_delta(delta: str) -> None:
+            if emitter:
+                emitter.emit(
+                    {
+                        "type": "assistant_delta",
+                        "message_id": message_id,
+                        "delta": delta,
+                    }
+                )
+
+        message, response_mode = await final_response_composer.stream(
+            request=state["user_input"],
+            task_type=state["task_type"],
+            outcome=state["execution_outcome"],
+            verification=state["verification"],
+            on_delta=emit_delta,
+        )
+        content = extract_text_content(message.content)
+        response: FinalResponseState = {
+            "message_id": message_id,
+            "content": content,
+        }
+        if emitter:
             emitter.emit(
                 {
                     "type": "assistant_message_finished",

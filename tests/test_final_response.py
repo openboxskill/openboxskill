@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from threading import Event
 
-from langchain_core.messages import AIMessage
+import pytest
+from langchain_core.messages import AIMessage, AIMessageChunk
 
+from core.cancellation import AgentRunCancelled, bind_cancellation, reset_cancellation
 from core.final_response import FinalResponseComposer
 from usage.manager import UsageManager
 
@@ -103,3 +106,125 @@ def test_final_response_failure_falls_back_to_verified_draft(tmp_path):
     event = json.loads(usage_path.read_text(encoding="utf-8"))
     assert event["kind"] == "final_response"
     assert event["success"] is False
+
+
+def test_final_response_stream_emits_each_visible_chunk_and_aggregates_usage(tmp_path):
+    class Model:
+        async def astream(self, _messages):
+            yield AIMessageChunk(content="最终")
+            yield AIMessageChunk(
+                content=" 答复",
+                usage_metadata={
+                    "input_tokens": 8,
+                    "output_tokens": 2,
+                    "total_tokens": 10,
+                },
+            )
+
+    deltas = []
+    usage_path = tmp_path / "usage.jsonl"
+    composer = FinalResponseComposer(Model(), "qwen", UsageManager(usage_path))
+
+    message, mode = asyncio.run(
+        composer.stream(
+            request="分析问题",
+            task_type="analysis",
+            outcome=_outcome(),
+            verification={"status": "complete", "reason": "证据充足"},
+            on_delta=deltas.append,
+        )
+    )
+
+    assert mode == "stream"
+    assert message.content == "最终 答复"
+    assert deltas == ["最终", " 答复"]
+    event = json.loads(usage_path.read_text(encoding="utf-8"))
+    assert event["success"] is True
+    assert event["input_tokens"] == 8
+    assert event["output_tokens"] == 2
+
+
+def test_streaming_unsupported_falls_back_before_emitting_content(tmp_path):
+    class Model:
+        async def astream(self, _messages):
+            if False:
+                yield None
+            raise NotImplementedError("streaming unavailable")
+
+        async def ainvoke(self, _messages):
+            return AIMessage(content="单块答复")
+
+    deltas = []
+    composer = FinalResponseComposer(
+        Model(),
+        "qwen",
+        UsageManager(tmp_path / "usage.jsonl"),
+    )
+
+    message, mode = asyncio.run(
+        composer.stream(
+            request="分析问题",
+            task_type="analysis",
+            outcome=_outcome(),
+            verification={"status": "complete", "reason": "证据充足"},
+            on_delta=deltas.append,
+        )
+    )
+
+    assert message.content == "单块答复"
+    assert mode == "nonstream_model"
+    assert deltas == ["单块答复"]
+
+
+def test_stream_failure_after_delta_is_not_replaced_by_draft(tmp_path):
+    class Model:
+        async def astream(self, _messages):
+            yield AIMessageChunk(content="已经发送")
+            raise RuntimeError("stream interrupted")
+
+    deltas = []
+    usage_path = tmp_path / "usage.jsonl"
+    composer = FinalResponseComposer(Model(), "qwen", UsageManager(usage_path))
+
+    with pytest.raises(RuntimeError, match="stream interrupted"):
+        asyncio.run(
+            composer.stream(
+                request="分析问题",
+                task_type="analysis",
+                outcome=_outcome("不得补发"),
+                verification={"status": "complete", "reason": "证据充足"},
+                on_delta=deltas.append,
+            )
+        )
+
+    assert deltas == ["已经发送"]
+    event = json.loads(usage_path.read_text(encoding="utf-8"))
+    assert event["success"] is False
+
+
+def test_final_response_does_not_swallow_cooperative_cancellation(tmp_path):
+    class Model:
+        async def astream(self, _messages):
+            yield AIMessageChunk(content="不应发送")
+
+    cancellation = Event()
+    cancellation.set()
+    token = bind_cancellation(cancellation)
+    composer = FinalResponseComposer(
+        Model(),
+        "qwen",
+        UsageManager(tmp_path / "usage.jsonl"),
+    )
+    try:
+        with pytest.raises(AgentRunCancelled):
+            asyncio.run(
+                composer.stream(
+                    request="分析问题",
+                    task_type="analysis",
+                    outcome=_outcome(),
+                    verification={"status": "complete", "reason": "证据充足"},
+                    on_delta=lambda _delta: None,
+                )
+            )
+    finally:
+        reset_cancellation(token)

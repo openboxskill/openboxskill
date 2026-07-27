@@ -18,7 +18,7 @@ Kimi Code 的扩展边界。
 - 基于 LangChain `StructuredTool` 的工具注册框架
 - 默认优先使用 Qwen3.8 Token Plan，其次 OpenAI；无 Key 时进入本地模式
 - 本地 FastAPI Web Console：对话、状态、路由轨迹与任务档案
-- AG-UI 标准事件流：实时展示运行生命周期、路由、Agent 步骤和回复分片
+- AG-UI 标准事件流：实时展示运行生命周期、路由、Agent 步骤和最终回复真流式分片
 - Context Engine v0.2：分层组装、线程持久化、上下文预算与重启恢复
 - 本地用量账本：按 Provider 统计调用、耗时、成功率和可用 Token 元数据
 - 多模态输入：截图粘贴、文件拖拽、PDF/Office 文档解析与视频关键帧

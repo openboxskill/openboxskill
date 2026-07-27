@@ -6,11 +6,13 @@ import time
 
 from ag_ui.core import RunAgentInput
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 from starlette.requests import Request
 
 from capabilities.manager import CapabilityManager
 from config.settings import Settings
 from core.approval import ApprovalRequest
+from core.final_response import FinalResponseComposer
 from core.graph import AgentGraph
 from web.app import create_app
 
@@ -383,6 +385,75 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
     ]
 
 
+def test_ag_ui_forwards_each_final_response_chunk(monkeypatch, tmp_path):
+    async def fake_stream(self, *, on_delta, **_kwargs):
+        on_delta("第一段")
+        await asyncio.sleep(0)
+        on_delta("第二段")
+        return AIMessage(content="第一段第二段"), "stream"
+
+    monkeypatch.setattr(FinalResponseComposer, "stream", fake_stream)
+    payload = {
+        "threadId": "thread-stream",
+        "runId": "run-stream",
+        "state": {},
+        "messages": [{"id": "user-stream", "role": "user", "content": "分析方案"}],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+    with make_client(tmp_path) as client:
+        response = client.post("/api/ag-ui", json=payload)
+
+    events = _sse_events(response.text)
+    deltas = [
+        event["delta"]
+        for event in events
+        if event.get("type") == "TEXT_MESSAGE_CONTENT"
+    ]
+    assert deltas == ["第一段", "第二段"]
+    assert sum(event.get("type") == "TEXT_MESSAGE_START" for event in events) == 1
+    assert sum(event.get("type") == "TEXT_MESSAGE_END" for event in events) == 1
+
+
+def test_interrupted_final_stream_emits_error_without_persisting_partial_answer(
+    monkeypatch,
+    tmp_path,
+):
+    async def interrupted_stream(self, *, on_delta, **_kwargs):
+        on_delta("未完成片段")
+        raise RuntimeError("stream interrupted")
+
+    monkeypatch.setattr(FinalResponseComposer, "stream", interrupted_stream)
+    payload = {
+        "threadId": "thread-interrupted",
+        "runId": "run-interrupted",
+        "state": {},
+        "messages": [
+            {"id": "user-interrupted", "role": "user", "content": "分析方案"}
+        ],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+    with make_client(tmp_path) as client:
+        response = client.post("/api/ag-ui", json=payload)
+        session = client.get("/api/sessions/thread-interrupted")
+
+    events = _sse_events(response.text)
+    assert any(
+        event.get("type") == "TEXT_MESSAGE_CONTENT"
+        and event.get("delta") == "未完成片段"
+        for event in events
+    )
+    assert any(event.get("type") == "RUN_ERROR" for event in events)
+    assert not any(event.get("type") == "TEXT_MESSAGE_END" for event in events)
+    assert session.status_code == 200
+    assert not any(
+        message["role"] == "assistant" for message in session.json()["messages"]
+    )
+
+
 def test_ag_ui_producer_failure_emits_run_error_and_reaps_run(
     monkeypatch,
     tmp_path,
@@ -556,6 +627,8 @@ def test_frontend_contains_process_local_approval_state_machine(tmp_path):
     assert "bigbox.approval_request" in script.text
     assert "应用重启后待审批任务不会继续" in script.text
     assert "/api/approvals" in script.text
+    assert "requestAnimationFrame" in script.text
+    assert "回复中断，可重试" in script.text
     assert ".approval-card" in styles.text
 
 

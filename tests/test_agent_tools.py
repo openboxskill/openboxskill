@@ -6,6 +6,7 @@ from agents.knowledge_agent import KnowledgeAgent
 from config.settings import Settings
 from tools.defaults import build_agent_tools, build_workspace_tools
 from tools.file_tool import FileTool
+from tools.risk import ToolRisk, set_tool_risk
 from tools.workspace_tool import ProjectCommandTool
 
 
@@ -59,7 +60,10 @@ def test_agent_executes_model_tool_call_and_returns_final_answer():
         """Return the provided text."""
         return text
 
-    tool = StructuredTool.from_function(echo_tool)
+    tool = set_tool_risk(
+        StructuredTool.from_function(echo_tool),
+        ToolRisk("read", "返回测试文本", "never"),
+    )
     agent = KnowledgeAgent(FakeModel(), "qwen", tools=[tool])
 
     result = agent.run("调用工具", "research")
@@ -71,6 +75,9 @@ def test_agent_executes_model_tool_call_and_returns_final_answer():
             "success": True,
             "duration_ms": result["tool_trace"][0]["duration_ms"],
             "summary": "工具可用",
+            "approval_id": None,
+            "approval": "not_required",
+            "risk_level": "read",
         }
     ]
 
@@ -104,10 +111,14 @@ def test_large_tool_result_is_truncated_before_returning_to_model():
         """Return deliberately excessive output."""
         return "x" * 1_000_000
 
+    tool = set_tool_risk(
+        StructuredTool.from_function(large_tool),
+        ToolRisk("read", "返回大段测试文本", "never"),
+    )
     agent = KnowledgeAgent(
         FakeModel(),
         "qwen",
-        tools=[StructuredTool.from_function(large_tool)],
+        tools=[tool],
     )
 
     assert agent.run("读取文件", "research")["result"] == "已缩小范围。"
@@ -145,10 +156,14 @@ def test_agent_keeps_running_beyond_four_tool_rounds():
         return text
 
     model = FakeModel()
+    tool = set_tool_risk(
+        StructuredTool.from_function(echo_tool),
+        ToolRisk("read", "返回测试文本", "never"),
+    )
     agent = KnowledgeAgent(
         model,
         "qwen",
-        tools=[StructuredTool.from_function(echo_tool)],
+        tools=[tool],
     )
 
     result = agent.run("检查完整项目", "research")

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from time import monotonic
+from time import monotonic, time
 from typing import Any, Protocol
+from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
@@ -13,7 +16,9 @@ from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
 from config.settings import Settings
+from core.approval import ApprovalBroker, ApprovalDecision, ApprovalRequest, make_arguments_preview
 from core.cancellation import raise_if_cancelled
+from tools.risk import UNKNOWN_TOOL_RISK, resolve_tool_risk
 from usage.manager import UsageManager, extract_token_usage
 
 NATURAL_RESPONSE_STYLE = """
@@ -50,6 +55,9 @@ class AgentProtocol(Protocol):
         attachments: dict[str, Any] | None = None,
         execution_directive: str | None = None,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        run_id: str = "",
+        approval_broker: ApprovalBroker | None = None,
     ) -> AgentResult:
         """Execute a user request and return structured output."""
 
@@ -97,8 +105,12 @@ class BaseAgent:
         attachments: dict[str, Any] | None = None,
         execution_directive: str | None = None,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        run_id: str = "",
+        approval_broker: ApprovalBroker | None = None,
     ) -> AgentResult:
         """Run through OpenAI when configured, otherwise create a local plan."""
+        effective_run_id = run_id or uuid4().hex
         memory_context = memory_context or []
         recent_context = recent_context or []
         attachments = attachments or {}
@@ -113,6 +125,7 @@ class BaseAgent:
             f"长期记忆：\n{recalled_text or '无'}"
         )
         tool_trace: list[dict[str, Any]] = []
+        approval_cache: dict[str, tuple[str, ApprovalDecision]] = {}
         if self.model is not None:
             prompt_text = (
                 f"任务类型：{task_type}\n"
@@ -159,6 +172,22 @@ class BaseAgent:
                 for call in tool_calls:
                     raise_if_cancelled()
                     tool = tools_by_name.get(call["name"])
+                    arguments = call.get("args") or {}
+                    risk_arguments = (
+                        dict(arguments)
+                        if isinstance(arguments, dict)
+                        else {"arguments": arguments}
+                    )
+                    risk = (
+                        resolve_tool_risk(tool, risk_arguments)
+                        if tool is not None
+                        else UNKNOWN_TOOL_RISK
+                    )
+                    stable_tool_call_id = self._stable_tool_call_id(
+                        effective_run_id,
+                        call,
+                        risk_arguments,
+                    )
                     started = monotonic()
                     success = False
                     self._emit_progress(
@@ -169,11 +198,47 @@ class BaseAgent:
                             "arguments": list((call.get("args") or {}).keys()),
                         },
                     )
-                    if tool is None:
+                    approval_id: str | None = None
+                    approval: str = "not_required"
+                    if risk.approval != "never":
+                        cached = approval_cache.get(stable_tool_call_id)
+                        if cached is None:
+                            approval_id, decision = self._request_approval(
+                                effective_run_id,
+                                stable_tool_call_id,
+                                call["name"],
+                                risk.level,
+                                risk.summary,
+                                risk_arguments,
+                                approval_broker,
+                                progress_callback,
+                            )
+                            approval_cache[stable_tool_call_id] = (
+                                approval_id,
+                                decision,
+                            )
+                        else:
+                            approval_id, decision = cached
+                        approval = decision
+                        self._emit_progress(
+                            progress_callback,
+                            {
+                                "type": "approval_resolved",
+                                "approval_id": approval_id,
+                                "run_id": effective_run_id,
+                                "tool": call["name"],
+                                "decision": decision,
+                            },
+                        )
+                    if approval not in {"not_required", "approved"}:
+                        result: object = (
+                            f"Tool blocked by approval gate: {approval}"
+                        )
+                    elif tool is None:
                         result: object = f"Unknown tool: {call['name']}"
                     else:
                         try:
-                            result = tool.invoke(call.get("args", {}))
+                            result = tool.invoke(arguments)
                             success = True
                             self._record_tool_usage(
                                 call["name"],
@@ -194,6 +259,9 @@ class BaseAgent:
                             "success": success,
                             "duration_ms": int((monotonic() - started) * 1000),
                             "summary": str(result)[:1000],
+                            "approval_id": approval_id,
+                            "approval": approval,
+                            "risk_level": risk.level,
                         }
                     )
                     self._emit_progress(
@@ -215,7 +283,9 @@ class BaseAgent:
                     messages.append(
                         ToolMessage(
                             content=tool_content,
-                            tool_call_id=call["id"],
+                            tool_call_id=str(
+                                call.get("id") or stable_tool_call_id
+                            ),
                         )
                     )
                 response = self._invoke_model(runnable, messages)
@@ -245,10 +315,93 @@ class BaseAgent:
             task_type=task_type,
             mode=mode,
             request=request,
+            run_id=effective_run_id,
             memory_hits=len(memory_context),
             tool_trace=tool_trace,
             result=content,
         )
+
+    def _request_approval(
+        self,
+        run_id: str,
+        tool_call_id: str,
+        tool_name: str,
+        risk_level: str,
+        summary: str,
+        arguments: dict[str, Any],
+        broker: ApprovalBroker | None,
+        progress_callback: Callable[[dict[str, Any]], None] | None,
+    ) -> tuple[str, ApprovalDecision]:
+        """Request approval, denying immediately when no broker is available."""
+        approval_id = uuid4().hex
+        now = time()
+        timeout = broker.timeout_seconds if broker is not None else 0.0
+        request = ApprovalRequest(
+            approval_id=approval_id,
+            run_id=run_id,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            risk_level=risk_level,
+            summary=summary,
+            arguments_preview=make_arguments_preview(arguments),
+            created_at=now,
+            expires_at=now + timeout,
+        )
+        if broker is None:
+            self._emit_progress(
+                progress_callback,
+                {
+                    "type": "approval_required",
+                    **self._approval_request_payload(request),
+                    "tool": tool_name,
+                    "timeout_seconds": timeout,
+                },
+            )
+            return approval_id, "denied"
+        decision = broker.request(
+            request,
+            notify=lambda event: self._emit_progress(
+                progress_callback,
+                event,
+            ),
+        )
+        raise_if_cancelled()
+        return approval_id, decision
+
+    @staticmethod
+    def _stable_tool_call_id(
+        run_id: str,
+        call: dict[str, Any],
+        arguments: dict[str, Any],
+    ) -> str:
+        """Bind provider call identity to canonical arguments for safe reuse."""
+        serialized = json.dumps(
+            arguments,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        source = (
+            f"{run_id}\0{call.get('id', '')}\0{call.get('name', '')}\0{serialized}"
+        )
+        return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _approval_request_payload(
+        request: ApprovalRequest,
+    ) -> dict[str, Any]:
+        return {
+            "approval_id": request.approval_id,
+            "run_id": request.run_id,
+            "tool_call_id": request.tool_call_id,
+            "tool_name": request.tool_name,
+            "risk_level": request.risk_level,
+            "summary": request.summary,
+            "arguments_preview": request.arguments_preview,
+            "created_at": request.created_at,
+            "expires_at": request.expires_at,
+        }
 
     @staticmethod
     def _emit_progress(

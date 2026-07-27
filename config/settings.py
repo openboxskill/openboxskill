@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     cursor_api_key: str | None = None
     cursor_base_url: str = "https://api.cursor.com"
     cursor_model: str | None = None
+    approval_timeout_seconds: float = Field(default=120.0, ge=5.0, le=3600.0)
+    approval_mode: Literal["gate", "auto_deny"] = "gate"
     log_level: str = "INFO"
     web_host: str = "127.0.0.1"
     web_port: int = Field(default=8000, ge=1, le=65535)

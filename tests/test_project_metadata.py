@@ -16,6 +16,16 @@ def test_project_supports_python_311() -> None:
     assert project["project"]["requires-python"] == ">=3.11"
 
 
+def test_project_and_runtime_versions_match() -> None:
+    """Prevent user-visible API metadata from drifting from the package version."""
+    from config.settings import Settings
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+    assert project["project"]["version"] == "0.3.0"
+    assert Settings(_env_file=None).app_version == project["project"]["version"]
+
+
 def test_windows_ci_matches_local_baseline_commands() -> None:
     """Keep the required Windows checks synchronized with local verification."""
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")

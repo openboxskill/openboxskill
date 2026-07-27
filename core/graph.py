@@ -271,8 +271,9 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         plan = state["execution_plan"]
         directive = (
             f"执行计划：{'；'.join(plan['steps'])}。"
-            "你处于完全自主执行模式：除密钥操作外，直接使用已有工具推进，"
-            "不要把可执行步骤推回给用户。"
+            "直接推进低风险、已授权操作，不要把可执行步骤推回给用户。"
+            "删除、任意命令、外部写操作等高风险动作必须经过运行时审批；"
+            "审批被拒绝时换安全路径或说明阻塞，不得反复请求同一操作。"
         )
         directive += ProjectCatalog.render_context(
             state.get("project_context", {})

@@ -1,4 +1,4 @@
-# Bigbox-AI-Agent v0.2
+# Bigbox-AI-Agent v0.3
 
 Bigbox-AI-Agent 是一个面向个人使用的 AI 操作系统骨架。它以 AI 总管为入口，通过
 LangGraph 编排任务路由，调用知识库、工作执行或创意 Agent，并使用本地长期记忆记录
@@ -22,6 +22,7 @@ Kimi Code 的扩展边界。
 - 多模态输入：截图粘贴、文件拖拽、PDF/Office 文档解析与视频关键帧
 - Work Agent 执行能力：工作区文件、受控命令、Codex CLI、Factory Droid、
   Kimi Code、Cursor Cloud Agents 与 n8n
+- v0.3 安全边界：工具风险分级、进程内审批、工作区最小权限和本机 Web 会话令牌
 
 ## 系统架构
 
@@ -188,6 +189,8 @@ Copy-Item .env.example .env
 | `ENABLE_CURSOR_CLOUD_TOOL` | 配置 Cursor Key 后启用 Cloud Agent，默认 true | 否 |
 | `CURSOR_API_KEY` | Cursor Cloud Agents API Key，仅从本机环境读取 | 使用 Cursor 时 |
 | `CURSOR_MODEL` | 可选 Cursor Cloud 模型 ID | 否 |
+| `APPROVAL_TIMEOUT_SECONDS` | 风险操作等待审批的秒数，默认 120 | 否 |
+| `APPROVAL_MODE` | `gate` 等待审批；`auto_deny` 立即拒绝风险操作 | 否 |
 | `MEMORY_BACKEND` | `auto`、`local` 或 `mempalace` | 否 |
 | `MEMPALACE_WING` | 个人记忆 wing，默认 `bigbox-personal` | 否 |
 | `MEMPALACE_PALACE_PATH` | 自定义 palace 路径 | 否 |
@@ -203,6 +206,7 @@ Copy-Item .env.example .env
 | `N8N_WEBHOOK_URL` | n8n Webhook 地址 | 集成时 |
 | `WEB_HOST` | Web Console 监听地址，默认 `127.0.0.1` | 否 |
 | `WEB_PORT` | Web Console 端口，默认 `8000` | 否 |
+| `WEB_AUTH_ENABLED` | 本机 Web API 会话令牌保护，默认 true | 否 |
 
 `.env` 已被 Git 忽略，不要把真实密钥提交到仓库。
 
@@ -230,7 +234,7 @@ Qwen3.8 分析目标和约束，Router 再选择专业 Agent，专业 Agent 复�
 
 Windows 直接双击项目根目录中的 `启动 Bigbox.bat`。Bigbox 会在独立桌面窗口中打开，
 自动选择可用的本机端口；不需要打开浏览器，也不需要记住端口号。关闭桌面窗口后，
-对应的后台服务会一并停止。
+对应的后台服务会一并停止。桌面端会自动注入一次性会话令牌。
 
 也可以从命令行启动：
 
@@ -268,6 +272,7 @@ python main.py --once "帮我制定一个AI创业计划"
 ```
 
 输出包括 Manager 接单结果、路由信息、执行 Agent、运行模式和最终内容。
+`--once` 不提供交互审批界面，因此风险操作会自动拒绝，不会无限等待。
 
 ## Web Console
 
@@ -288,11 +293,8 @@ Web Console 默认通过 `POST /api/ag-ui` 使用
 python main.py --web
 ```
 
-浏览器打开：
-
-```text
-http://127.0.0.1:8000
-```
+命令会输出带一次性 `token` 的初始地址；请打开该完整地址。页面加载后会把令牌保存到
+当前标签页的 `sessionStorage` 并从地址栏移除。直接访问无令牌 API 会返回 401。
 
 控制台提供：
 
@@ -309,8 +311,18 @@ http://127.0.0.1:8000
 Key 原文发回浏览器；Key 输入框留空会保留现有值。保存后 LangGraph 运行时会自动重建，
 下一条任务立即使用新模型。
 
-默认只监听本机回环地址。不要把 `WEB_HOST` 改为 `0.0.0.0` 暴露到公网，除非已经增加
-认证、HTTPS、限流和防火墙规则。
+默认只监听本机回环地址并使用每进程随机会话令牌。该令牌只解决同一台机器上其他进程
+误调用本地 API 的问题，不替代 HTTPS、限流或防火墙；不要把 `WEB_HOST` 改为
+`0.0.0.0` 暴露到公网。
+
+## v0.3 安全与审批边界
+
+- 新安装默认只授权 `AGENT_WORKSPACE`；额外目录必须在能力中心显式添加。
+- 读取类工具可直接执行；未标注工具按高风险处理并默认要求审批。
+- 文件写入、受控命令和本机委托在授权不明确时审批；删除、完整命令和外部写入始终审批。
+- Web 与交互 CLI 可批准或拒绝；拒绝、超时、取消及无 Broker 都按不执行处理。
+- 审批只存在于当前进程内。应用崩溃或重启后，待审批任务不会恢复或继续执行。
+- `WEB_AUTH_ENABLED=false` 仅用于受信任的兼容环境，不建议日常关闭。
 
 ## Memory API
 
@@ -426,11 +438,11 @@ python -m evals.runner --mode rule --output evals/reports/rule.json
 首批 38 条人工期望和解释见 `evals/`。生成的 report 含请求文本和时效性指标，默认不进入
 Git；LLM shadow 尚未实现时会明确返回 `status="unavailable"`，不会伪造在线评测结果。
 
-## v0.1 边界与下一步
+## v0.3 边界与下一步
 
 - 当前 Router 是透明的关键词评分，后续可升级为 Qwen 结构化路由。
 - 当前 Memory 使用本地 JSONL 可靠落盘，并可通过 MemPalace 进行语义召回。
-- Work Agent 已开放受控文件、命令和 Codex 工具；下一阶段增加逐次权限审批与工具审计。
+- Work Agent 已开放受控文件、命令和委托工具，并由运行时风险模型和审批门统一保护。
 - 下一阶段建议实现 Agent 间委派、LangGraph checkpoint、PostgreSQL/Qdrant 适配器。
 
 ## 参考

@@ -112,7 +112,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
         name="write_workspace_file",
         description=(
             "在已授权目录内创建或修改文本文件。"
-            "仅当用户明确要求写入或修改文件时调用。"
+            "仅当用户明确要求写入或修改文件时调用；授权不明确时会触发运行时审批。"
         ),
         risk=ToolRisk("write", "创建或修改本地文本文件", "conditional"),
     )
@@ -137,7 +137,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
             description=(
                 "在已授权目录运行命令。受控模式支持 Python 项目脚本、"
                 "pytest/ruff/compileall 和只读 git；完整模式支持任意程序参数。"
-                "仅当用户明确要求执行、测试或验证时调用。"
+                "仅当用户明确要求执行、测试或验证时调用；完整模式始终需要运行时审批。"
             ),
             risk=(
                 ToolRisk("destructive", "以完整权限运行本地命令", "always")
@@ -153,7 +153,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
             description=(
                 "把用户明确要求委托的编码、代码审查或项目修改任务交给本机 Codex CLI。"
                 "Codex 在 workspace-write 沙箱中运行。操作其他项目时必须通过 "
-                "working_directory 传入该项目的绝对路径。"
+                "working_directory 传入该项目的绝对路径；授权不明确时会触发运行时审批。"
             ),
             risk=ToolRisk("execute", "委托本机 Codex 执行项目任务", "conditional"),
         )
@@ -169,7 +169,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
             name="delegate_to_factory_droid",
             description=(
                 "把用户明确要求委托的编码、审查或项目修改任务交给本机 Factory Droid CLI。"
-                "默认使用 auto low，不会跳过 Factory 权限保护。"
+                "默认使用 auto low，不会绕过 Factory 权限保护；授权不明确时会触发运行时审批。"
             ),
             risk=ToolRisk(
                 "execute",
@@ -188,7 +188,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
             description=(
                 "把编码、代码审查或项目任务交给本机 Kimi Code CLI。"
                 "默认 allow_edits=false，不开启自动授权；"
-                "仅当用户明确要求修改项目时才可传 allow_edits=true。"
+                "仅当用户明确要求修改项目时才可传 allow_edits=true，且修改始终需要运行时审批。"
             ),
             risk=_kimi_risk,
         )
@@ -203,7 +203,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
             name="delegate_to_cursor_cloud",
             description=(
                 "在用户明确要求时，为指定 GitHub 仓库创建 Cursor Cloud Agent。"
-                "这是云端写操作；必须提供仓库 URL，默认不自动创建 PR。"
+                "这是始终需要运行时审批的云端写操作；必须提供仓库 URL，默认不自动创建 PR。"
             ),
             risk=ToolRisk(
                 "destructive",

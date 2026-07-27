@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Bigbox-AI-Agent"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     llm_provider: Literal["auto", "qwen", "openai", "local"] = "auto"
     qwen_api_key: str | None = None
     qwen_base_url: str = (

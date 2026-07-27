@@ -39,6 +39,17 @@ class Settings(BaseSettings):
     context_memory_item_tokens: int = Field(default=300, ge=50, le=8_000)
     context_knowledge_item_tokens: int = Field(default=600, ge=50, le=16_000)
     context_tool_item_tokens: int = Field(default=800, ge=50, le=32_000)
+    tool_output_retention_days: int = Field(default=7, ge=1, le=365)
+    tool_output_single_file_max_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        ge=1024,
+        le=1024 * 1024 * 1024,
+    )
+    tool_output_total_max_bytes: int = Field(
+        default=200 * 1024 * 1024,
+        ge=1024,
+        le=10 * 1024 * 1024 * 1024,
+    )
     context_recent_messages: int = Field(default=12, ge=2, le=100)
     context_long_term_limit: int = Field(default=5, ge=0, le=50)
     context_knowledge_limit: int = Field(default=3, ge=0, le=20)

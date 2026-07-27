@@ -6,6 +6,7 @@ from langchain_core.tools import BaseTool
 
 from capabilities.manager import CapabilityManager
 from config.settings import Settings
+from core.tool_output_store import ToolOutputStore
 from tools.api_tool import ExternalAPITool
 from tools.codex_tool import CodexTool
 from tools.cursor_cloud_tool import CursorCloudTool
@@ -43,7 +44,11 @@ def _kimi_risk(arguments: dict[str, object]) -> ToolRisk:
     )
 
 
-def build_agent_tools(settings: Settings) -> list[BaseTool]:
+def build_agent_tools(
+    settings: Settings,
+    *,
+    tool_output_store: ToolOutputStore | None = None,
+) -> list[BaseTool]:
     """Create tools available under the current local configuration."""
     registry = ToolRegistry()
     registry.register_function(
@@ -55,6 +60,31 @@ def build_agent_tools(settings: Settings) -> list[BaseTool]:
         ),
         risk=ToolRisk("read", "读取公开网页", "never"),
     )
+    if tool_output_store is not None:
+
+        def read_tool_output(
+            reference_id: str,
+            offset_tokens: int = 0,
+            limit_tokens: int = 800,
+        ) -> str:
+            """Read one bounded page from an opaque long tool-output reference."""
+            if limit_tokens > 1_600:
+                raise ValueError("limit_tokens cannot exceed 1600")
+            return tool_output_store.read(
+                reference_id,
+                offset_tokens,
+                limit_tokens,
+            )
+
+        registry.register_function(
+            read_tool_output,
+            name="read_tool_output",
+            description=(
+                "按 opaque reference id 分页读取已外置的长工具结果。"
+                "reference 必须是 toolout_<uuid>，不是文件路径；默认读取 800 token。"
+            ),
+            risk=ToolRisk("read", "分页读取本轮长工具结果", "never"),
+        )
     if settings.n8n_webhook_url:
         client = ExternalAPITool(
             settings.n8n_webhook_url,

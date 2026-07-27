@@ -16,6 +16,7 @@ class ManagerAgent(BaseAgent):
         *,
         tools=None,
         usage=None,
+        tool_output_store=None,
     ) -> None:
         super().__init__(
             name="manager_agent",
@@ -31,6 +32,7 @@ class ManagerAgent(BaseAgent):
             model_provider=model_provider,
             tools=tools or [],
             usage=usage,
+            tool_output_store=tool_output_store,
         )
 
     def receive(self, request: str) -> AgentResult:

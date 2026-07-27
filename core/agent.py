@@ -17,8 +17,15 @@ from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
 from config.settings import Settings
-from core.approval import ApprovalBroker, ApprovalDecision, ApprovalRequest, make_arguments_preview
-from core.cancellation import raise_if_cancelled
+from core.approval import (
+    ApprovalBroker,
+    ApprovalDecision,
+    ApprovalRequest,
+    make_arguments_preview,
+    redact_sensitive_text,
+)
+from core.cancellation import AgentRunCancelled, raise_if_cancelled
+from core.tool_output_store import ToolOutputStore
 from tools.risk import UNKNOWN_TOOL_RISK, resolve_tool_risk
 from usage.manager import UsageManager, extract_token_usage
 
@@ -35,6 +42,11 @@ NATURAL_RESPONSE_STYLE = """
 
 MAX_TOOL_MESSAGE_CHARACTERS = 30_000
 MAX_TOOL_ROUNDS = 16
+LONG_TOOL_OUTPUT_TOKENS = 2_000
+COMPRESSED_TOOL_OUTPUT_TOKENS = 500
+LOCAL_TOOL_OUTPUT_HEAD_TOKENS = 1_200
+LOCAL_TOOL_OUTPUT_TAIL_TOKENS = 400
+COMPRESSOR_INPUT_TOKENS = 12_000
 
 
 class AgentResult(dict[str, Any]):
@@ -111,6 +123,7 @@ class BaseAgent:
     model_provider: str = "local"
     tools: list[BaseTool] = field(default_factory=list)
     usage: UsageManager | None = None
+    tool_output_store: ToolOutputStore | None = None
 
     def run(
         self,
@@ -313,17 +326,39 @@ class BaseAgent:
                                 started,
                             )
                             result = f"Tool failed: {type(exc).__name__}: {exc}"
-                    tool_trace.append(
-                        {
-                            "name": call["name"],
-                            "success": success,
-                            "duration_ms": int((monotonic() - started) * 1000),
-                            "summary": str(result)[:1000],
-                            "approval_id": approval_id,
-                            "approval": approval,
-                            "risk_level": risk.level,
-                        }
+                    safe_result = redact_sensitive_text(str(result))
+                    tool_content, output_ref = await self._prepare_tool_content(
+                        effective_run_id,
+                        call["name"],
+                        safe_result,
+                        progress_callback,
                     )
+                    trace_item = {
+                        "name": call["name"],
+                        "success": success,
+                        "duration_ms": int((monotonic() - started) * 1000),
+                        "summary": tool_content[:1000],
+                        "approval_id": approval_id,
+                        "approval": approval,
+                        "risk_level": risk.level,
+                    }
+                    if output_ref is not None:
+                        trace_item.update(output_ref)
+                    if call["name"] == "read_tool_output":
+                        trace_item.update(
+                            {
+                                "reference_id": str(
+                                    risk_arguments.get("reference_id", "")
+                                )[:100],
+                                "offset_tokens": int(
+                                    risk_arguments.get("offset_tokens", 0)
+                                ),
+                                "limit_tokens": int(
+                                    risk_arguments.get("limit_tokens", 800)
+                                ),
+                            }
+                        )
+                    tool_trace.append(trace_item)
                     self._emit_progress(
                         progress_callback,
                         {
@@ -331,10 +366,14 @@ class BaseAgent:
                             "tool": call["name"],
                             "success": success,
                             "duration_ms": int((monotonic() - started) * 1000),
-                            "summary": str(result)[:240],
+                            "summary": tool_content[:240],
+                            "reference_id": (
+                                output_ref.get("reference_id")
+                                if output_ref is not None
+                                else None
+                            ),
                         },
                     )
-                    tool_content = str(result)
                     if len(tool_content) > MAX_TOOL_MESSAGE_CHARACTERS:
                         tool_content = (
                             tool_content[:MAX_TOOL_MESSAGE_CHARACTERS]
@@ -380,6 +419,126 @@ class BaseAgent:
             tool_trace=tool_trace,
             result=content,
         )
+
+    async def _prepare_tool_content(
+        self,
+        run_id: str,
+        tool_name: str,
+        safe_content: str,
+        progress_callback: Callable[[dict[str, Any]], None] | None,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Externalize long output and return a bounded model-facing message."""
+        store = self.tool_output_store
+        if store is None:
+            if len(safe_content) <= MAX_TOOL_MESSAGE_CHARACTERS:
+                return safe_content, None
+            return (
+                safe_content[:MAX_TOOL_MESSAGE_CHARACTERS]
+                + "\n\n[工具结果过长，已截断；请缩小查询范围后继续。]",
+                None,
+            )
+        token_count = store.counter.count(safe_content)
+        if token_count <= LONG_TOOL_OUTPUT_TOKENS:
+            return safe_content, None
+        try:
+            reference = await asyncio.to_thread(
+                store.save,
+                run_id,
+                tool_name,
+                safe_content,
+            )
+        except Exception as exc:  # noqa: BLE001 - storage failure degrades to a bounded summary
+            self._emit_progress(
+                progress_callback,
+                {
+                    "type": "tool_output_store_failed",
+                    "tool": tool_name,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return self._local_tool_summary(safe_content), None
+
+        summary = await self._compress_tool_output(safe_content)
+        self._emit_progress(
+            progress_callback,
+            {
+                "type": "tool_output_externalized",
+                "tool": tool_name,
+                **reference,
+            },
+        )
+        return (
+            (
+                f"[完整工具输出：{reference['reference_id']}，"
+                f"共 {reference['token_count']} token]\n"
+                f"{summary}\n"
+                "需要更多原文时调用 read_tool_output 分页读取。"
+            ),
+            reference,
+        )
+
+    async def _compress_tool_output(self, content: str) -> str:
+        """Use an online compressor when available, with a deterministic fallback."""
+        if self.model is None:
+            return self._local_tool_summary(content)
+        counter = self.tool_output_store.counter
+        total = counter.count(content)
+        if total > COMPRESSOR_INPUT_TOKENS:
+            content = (
+                counter.slice(content, 0, 9_000)
+                + "\n[中间内容已从压缩输入省略]\n"
+                + counter.slice(content, total - 3_000, 3_000)
+            )
+        messages = [
+            SystemMessage(
+                content=(
+                    "把工具输出压缩为不超过 500 token 的事实摘要。保留错误、路径、计数、"
+                    "结论和后续操作所需标识；不得补充原文没有的信息。"
+                )
+            ),
+            HumanMessage(content=content),
+        ]
+        started = monotonic()
+        try:
+            raise_if_cancelled()
+            response = await self.model.ainvoke(messages)
+            raise_if_cancelled()
+            summary = extract_text_content(response.content).strip()
+            if not summary:
+                raise ValueError("compressor returned empty content")
+        except AgentRunCancelled:
+            raise
+        except Exception:  # noqa: BLE001 - local head/tail is the safe fallback
+            if self.usage:
+                self.usage.record(
+                    self.model_provider,
+                    "tool_output_compressor",
+                    success=False,
+                    duration_ms=int((monotonic() - started) * 1000),
+                )
+            return self._local_tool_summary(content)
+        metadata = getattr(response, "usage_metadata", None) or {}
+        if self.usage:
+            self.usage.record(
+                self.model_provider,
+                "tool_output_compressor",
+                success=True,
+                duration_ms=int((monotonic() - started) * 1000),
+                input_tokens=int(metadata.get("input_tokens", 0)),
+                output_tokens=int(metadata.get("output_tokens", 0)),
+            )
+        return counter.truncate(summary, COMPRESSED_TOOL_OUTPUT_TOKENS)
+
+    def _local_tool_summary(self, content: str) -> str:
+        store = self.tool_output_store
+        if store is None:
+            return content[:MAX_TOOL_MESSAGE_CHARACTERS]
+        counter = store.counter
+        total = counter.count(content)
+        head = counter.slice(content, 0, LOCAL_TOOL_OUTPUT_HEAD_TOKENS)
+        tail_offset = max(LOCAL_TOOL_OUTPUT_HEAD_TOKENS, total - LOCAL_TOOL_OUTPUT_TAIL_TOKENS)
+        tail = counter.slice(content, tail_offset, LOCAL_TOOL_OUTPUT_TAIL_TOKENS)
+        return f"{head}\n\n[中间工具原文已外置]\n\n{tail}"
 
     async def _request_approval_async(
         self,

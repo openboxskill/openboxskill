@@ -15,6 +15,7 @@ class KnowledgeAgent(BaseAgent):
         model_provider: str = "local",
         tools=None,
         usage=None,
+        tool_output_store=None,
     ) -> None:
         super().__init__(
             name="knowledge_agent",
@@ -30,4 +31,5 @@ class KnowledgeAgent(BaseAgent):
             model_provider=model_provider,
             tools=tools or [],
             usage=usage,
+            tool_output_store=tool_output_store,
         )

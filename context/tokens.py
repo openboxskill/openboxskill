@@ -42,3 +42,8 @@ class TiktokenCounter:
         if len(tokens) <= budget:
             return text
         return self._encoding.decode(tokens[:budget])
+
+    def slice(self, text: str, offset: int, limit: int) -> str:
+        """Decode an exact token page without treating a character offset as tokens."""
+        tokens = self._encoding.encode(text)
+        return self._encoding.decode(tokens[offset : offset + limit])

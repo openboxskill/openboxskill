@@ -51,6 +51,7 @@ from core.planner import AdaptivePlanner
 from core.projects import ProjectCatalog
 from core.router import AdaptiveRouter
 from core.structured import create_decision_model
+from core.tool_output_store import ToolOutputStore
 from core.verifier import AdaptiveVerifier
 from memory.memory import MemoryManager
 from memory.mempalace import build_memory_manager
@@ -117,8 +118,12 @@ class AgentGraph:
     checkpoints: CheckpointRuntime
     checkpoint_retention_days: int
     checkpoint_keep_runs_per_thread: int
+    tool_output_store: ToolOutputStore
+    tool_output_retention_days: int
     memory_shutdown_timeout_seconds: float
     checkpoint_maintenance_done: bool = False
+    tool_output_maintenance_done: bool = False
+    tool_output_maintenance_error: str = ""
     _sync_loop: asyncio.AbstractEventLoop | None = None
     _sync_thread: Thread | None = None
     _sync_lock: Lock = field(default_factory=Lock)
@@ -135,6 +140,15 @@ class AgentGraph:
                 self.checkpoint_keep_runs_per_thread,
             )
             self.checkpoint_maintenance_done = True
+        if not self.tool_output_maintenance_done:
+            try:
+                await asyncio.to_thread(
+                    self.tool_output_store.prune,
+                    self.tool_output_retention_days,
+                )
+            except Exception as exc:  # noqa: BLE001 - retention cannot block runtime
+                self.tool_output_maintenance_error = type(exc).__name__
+            self.tool_output_maintenance_done = True
 
     async def ashutdown(self) -> bool:
         """Close approval, memory, and checkpoint resources."""
@@ -396,7 +410,15 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         usage=usage,
         usage_provider=provider,
     )
-    agent_tools = build_agent_tools(settings)
+    tool_output_store = ToolOutputStore(
+        settings.bigbox_memory_dir / "tool_outputs",
+        single_file_max_bytes=settings.tool_output_single_file_max_bytes,
+        total_max_bytes=settings.tool_output_total_max_bytes,
+    )
+    agent_tools = build_agent_tools(
+        settings,
+        tool_output_store=tool_output_store,
+    )
     workspace_tools = build_workspace_tools(settings)
     permissions = CapabilityManager().snapshot()["permissions"]
     capabilities = {
@@ -430,6 +452,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         provider,
         tools=([*agent_tools, *workspace_tools] if permissions["manager_access"] else agent_tools),
         usage=usage,
+        tool_output_store=tool_output_store,
     )
     agents: dict[str, AgentProtocol] = {
         "manager_agent": manager,
@@ -438,18 +461,21 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             provider,
             tools=agent_tools,
             usage=usage,
+            tool_output_store=tool_output_store,
         ),
         "work_agent": WorkAgent(
             model,
             provider,
             tools=[*agent_tools, *workspace_tools],
             usage=usage,
+            tool_output_store=tool_output_store,
         ),
         "creative_agent": CreativeAgent(
             model,
             provider,
             tools=agent_tools,
             usage=usage,
+            tool_output_store=tool_output_store,
         ),
     }
     memory = build_memory_manager(settings)
@@ -969,5 +995,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         checkpoints=checkpoint_runtime,
         checkpoint_retention_days=settings.checkpoint_retention_days,
         checkpoint_keep_runs_per_thread=settings.checkpoint_keep_runs_per_thread,
+        tool_output_store=tool_output_store,
+        tool_output_retention_days=settings.tool_output_retention_days,
         memory_shutdown_timeout_seconds=settings.mempalace_shutdown_timeout_seconds,
     )

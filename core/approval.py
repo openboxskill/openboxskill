@@ -82,6 +82,11 @@ def make_arguments_preview(arguments: Mapping[str, Any]) -> dict[str, str]:
     return preview
 
 
+def redact_sensitive_text(text: str) -> str:
+    """Apply the established approval-layer secret patterns to persisted text."""
+    return str(_redact_value(text))
+
+
 def _is_secret_key(key: str) -> bool:
     normalized = key.casefold().replace("-", "_")
     return any(part in normalized for part in _SECRET_KEY_PARTS)

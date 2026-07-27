@@ -1,0 +1,41 @@
+version: "0.2"
+workflow:
+  start: manager
+  nodes:
+    manager:
+      description: 接收并理解用户需求
+      next: router
+    router:
+      description: 判断 research/coding/writing/analysis/automation
+      next: planner
+      routes:
+        research: knowledge_agent
+        coding: work_agent
+        writing: creative_agent
+        analysis: knowledge_agent
+        automation: work_agent
+    planner:
+      description: 生成可审计的执行计划并确定是否需要工具证据
+      routes:
+        research: knowledge_agent
+        coding: work_agent
+        writing: creative_agent
+        analysis: knowledge_agent
+        automation: work_agent
+    knowledge_agent:
+      next: verifier
+    work_agent:
+      next: verifier
+    creative_agent:
+      next: verifier
+    manager_agent:
+      next: verifier
+    verifier:
+      description: 检查工具证据、失败和完成条件
+      routes:
+        retry: selected_agent
+        complete: finalize
+        incomplete: finalize
+    finalize:
+      description: 汇总执行计划、轨迹、验证结果并持久化
+      next: end

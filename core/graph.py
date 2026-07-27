@@ -1,0 +1,400 @@
+"""Autonomous LangGraph workflow with planning, execution and verification."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from threading import Event
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+
+from agents import CreativeAgent, KnowledgeAgent, ManagerAgent, WorkAgent
+from capabilities.manager import CapabilityManager
+from config.settings import Settings, get_settings
+from context.engine import ContextEngine
+from context.session_store import SessionStore
+from core.agent import AgentProtocol, create_chat_model
+from core.autonomy import build_execution_plan, verify_execution
+from core.cancellation import (
+    AgentRunCancelled,
+    bind_cancellation,
+    raise_if_cancelled,
+    reset_cancellation,
+)
+from core.projects import ProjectCatalog
+from core.router import AgentRouter
+from memory.memory import MemoryManager
+from memory.mempalace import build_memory_manager
+from tools.defaults import build_agent_tools, build_workspace_tools
+from usage.manager import UsageManager
+
+
+def _safe_emit(
+    callback: Callable[[dict[str, Any]], None] | None,
+    event: dict[str, Any],
+) -> None:
+    """Emit a progress event without letting observer failures stop the run."""
+    if callback is None:
+        return
+    try:
+        callback(event)
+    except Exception:  # noqa: BLE001 - progress observers must not stop execution
+        return
+
+
+class AgentState(TypedDict, total=False):
+    """State shared across all LangGraph nodes."""
+
+    user_input: str
+    manager_result: dict[str, Any]
+    task_type: str
+    selected_agent: str
+    route_reason: str
+    memory_context: list[dict[str, Any]]
+    recent_context: list[dict[str, str]]
+    thread_id: str
+    incoming_messages: list[dict[str, str]]
+    context_stats: dict[str, Any]
+    final_result: dict[str, Any]
+    attachments: dict[str, Any]
+    execution_plan: dict[str, Any]
+    iteration: int
+    execution_trace: list[dict[str, Any]]
+    verification: dict[str, Any]
+    progress_callback: Callable[[dict[str, Any]], None]
+    project_context: dict[str, Any]
+
+
+@dataclass(slots=True)
+class AgentGraph:
+    """Runnable Agent workflow plus its configured collaborators."""
+
+    graph: CompiledStateGraph
+    memory: MemoryManager
+    context_engine: ContextEngine
+    capabilities: dict[str, list[str]]
+    usage: UsageManager
+
+    def invoke(
+        self,
+        user_input: str,
+        recent_context: list[dict[str, str]] | None = None,
+        *,
+        thread_id: str = "default",
+        incoming_messages: list[dict[str, str]] | None = None,
+        attachments: dict[str, Any] | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancellation_event: Event | None = None,
+        project_context: dict[str, Any] | None = None,
+    ) -> AgentState:
+        """Run one request and persist the final conversation record."""
+        messages = incoming_messages or [
+            *(recent_context or []),
+            {"role": "user", "content": user_input},
+        ]
+        token = bind_cancellation(cancellation_event)
+        try:
+            raise_if_cancelled()
+            state: AgentState = self.graph.invoke(
+                {
+                    "user_input": user_input,
+                    "recent_context": self.context_engine.recent_messages(
+                        thread_id,
+                        messages,
+                    )[:-1],
+                    "thread_id": thread_id,
+                    "incoming_messages": messages,
+                    "attachments": attachments or {},
+                    "iteration": 0,
+                    "execution_trace": [],
+                    "progress_callback": progress_callback,
+                    "project_context": project_context or {},
+                },
+                config={"recursion_limit": 40},
+            )
+        finally:
+            reset_cancellation(token)
+        self.memory.add_conversation(
+            user_input=user_input,
+            task_type=state["task_type"],
+            agent=state["selected_agent"],
+            result=state["final_result"],
+            thread_id=thread_id,
+        )
+        self.context_engine.record_turn(
+            thread_id=thread_id,
+            incoming_messages=messages,
+            assistant_content=state["final_result"]["result"],
+            task_state={
+                "task_type": state["task_type"],
+                "agent": state["selected_agent"],
+                "route_reason": state["route_reason"],
+                "project_context": state.get("project_context", {}),
+            },
+        )
+        return state
+
+
+def build_graph(settings: Settings | None = None) -> AgentGraph:
+    """Create and compile the v0.1 multi-Agent workflow."""
+    settings = settings or get_settings()
+    model = create_chat_model(settings)
+    usage = UsageManager(settings.usage_log_path)
+    provider = settings.active_provider
+    router = AgentRouter()
+    agent_tools = build_agent_tools(settings)
+    workspace_tools = build_workspace_tools(settings)
+    permissions = CapabilityManager().snapshot()["permissions"]
+    manager = ManagerAgent(
+        model,
+        provider,
+        tools=(
+            [*agent_tools, *workspace_tools]
+            if permissions["manager_access"]
+            else agent_tools
+        ),
+        usage=usage,
+    )
+    agents: dict[str, AgentProtocol] = {
+        "manager_agent": manager,
+        "knowledge_agent": KnowledgeAgent(
+            model,
+            provider,
+            tools=agent_tools,
+            usage=usage,
+        ),
+        "work_agent": WorkAgent(
+            model,
+            provider,
+            tools=[*agent_tools, *workspace_tools],
+            usage=usage,
+        ),
+        "creative_agent": CreativeAgent(
+            model,
+            provider,
+            tools=agent_tools,
+            usage=usage,
+        ),
+    }
+    memory = build_memory_manager(settings)
+    context_engine = ContextEngine(
+        memory,
+        SessionStore(settings.bigbox_memory_dir / "sessions"),
+        max_characters=settings.context_max_characters,
+        recent_message_limit=settings.context_recent_messages,
+        long_term_limit=settings.context_long_term_limit,
+        knowledge_limit=settings.context_knowledge_limit,
+    )
+
+    def manager_node(state: AgentState) -> AgentState:
+        scoped_input = (
+            state["user_input"]
+            + ProjectCatalog.render_context(state.get("project_context", {}))
+        )
+        return {"manager_result": manager.receive(scoped_input)}
+
+    def router_node(state: AgentState) -> AgentState:
+        decision = router.route_with_context(
+            state["user_input"],
+            state.get("recent_context"),
+        )
+        _safe_emit(
+            state.get("progress_callback"),
+            {
+                "type": "route_decided",
+                "task_type": decision.task_type,
+                "agent": decision.agent_name,
+                "reason": decision.reason,
+            },
+        )
+        return {
+            "task_type": decision.task_type,
+            "selected_agent": decision.agent_name,
+            "route_reason": decision.reason,
+        }
+
+    def planner_node(state: AgentState) -> AgentState:
+        return {
+            "execution_plan": build_execution_plan(
+                state["user_input"],
+                state["task_type"],
+            )
+        }
+
+    def run_specialist(state: AgentState) -> AgentState:
+        selected = state["selected_agent"]
+        bundle = context_engine.assemble(
+            thread_id=state["thread_id"],
+            query=state["user_input"],
+            agent=selected,
+            task_type=state["task_type"],
+            incoming_messages=state["incoming_messages"],
+        )
+        iteration = int(state.get("iteration", 0)) + 1
+        callback = state.get("progress_callback")
+        _safe_emit(
+            callback,
+            {
+                "type": "iteration_started",
+                "iteration": iteration,
+                "agent": selected,
+            },
+        )
+        previous_verification = state.get("verification") or {}
+        plan = state["execution_plan"]
+        directive = (
+            f"执行计划：{'；'.join(plan['steps'])}。"
+            "你处于完全自主执行模式：除密钥操作外，直接使用已有工具推进，"
+            "不要把可执行步骤推回给用户。"
+        )
+        directive += ProjectCatalog.render_context(
+            state.get("project_context", {})
+        )
+        if previous_verification.get("retry"):
+            directive += f" 上轮验证未通过：{previous_verification['reason']}"
+        try:
+            result = agents[selected].run(
+                state["user_input"],
+                state["task_type"],
+                bundle.long_term_memories,
+                bundle.recent_messages,
+                bundle.rendered,
+                state.get("attachments"),
+                directive,
+                callback,
+            )
+        except AgentRunCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - autonomous retry boundary
+            result = {
+                "status": "error",
+                "agent": selected,
+                "role": getattr(agents[selected], "role", selected),
+                "task_type": state["task_type"],
+                "mode": provider,
+                "request": state["user_input"],
+                "memory_hits": len(bundle.long_term_memories),
+                "tool_trace": [
+                    {
+                        "name": "model_or_agent_runtime",
+                        "success": False,
+                        "duration_ms": 0,
+                        "summary": f"{type(exc).__name__}: {exc}"[:1000],
+                    }
+                ],
+                "result": (
+                    f"执行未完成：{type(exc).__name__}。"
+                    "知知已自动重试并保留失败证据。"
+                ),
+            }
+        result["route_reason"] = state["route_reason"]
+        result["context_stats"] = bundle.stats.as_dict()
+        return {
+            "memory_context": bundle.long_term_memories,
+            "context_stats": bundle.stats.as_dict(),
+            "final_result": result,
+            "iteration": iteration,
+            "execution_trace": [
+                *state.get("execution_trace", []),
+                {
+                    "iteration": iteration,
+                    "agent": selected,
+                    "tools": result.get("tool_trace", []),
+                },
+            ],
+        }
+
+    def verifier_node(state: AgentState) -> AgentState:
+        verification = verify_execution(
+            state["execution_plan"],
+            state["final_result"],
+            state["iteration"],
+        )
+        callback = state.get("progress_callback")
+        _safe_emit(
+            callback,
+            {
+                "type": "verification",
+                "iteration": state["iteration"],
+                **verification,
+            },
+        )
+        return {"verification": verification}
+
+    def finalize_node(state: AgentState) -> AgentState:
+        result = dict(state["final_result"])
+        verification = state["verification"]
+        if verification["status"] == "incomplete":
+            result["status"] = "incomplete"
+        result["execution_plan"] = state["execution_plan"]
+        result["execution_trace"] = state.get("execution_trace", [])
+        result["verification"] = verification
+        result["iterations"] = state["iteration"]
+        _safe_emit(
+            state.get("progress_callback"),
+            {
+                "type": "run_summary",
+                "agent": state["selected_agent"],
+                "status": result.get("status"),
+                "iterations": state["iteration"],
+                "verification_status": verification.get("status"),
+            },
+        )
+        return {"final_result": result}
+
+    builder = StateGraph(AgentState)
+    builder.add_node("manager", manager_node)
+    builder.add_node("router", router_node)
+    builder.add_node("planner", planner_node)
+    for agent_name in agents:
+        builder.add_node(agent_name, run_specialist)
+    builder.add_node("verifier", verifier_node)
+    builder.add_node("finalize", finalize_node)
+
+    builder.add_edge(START, "manager")
+    builder.add_edge("manager", "router")
+    builder.add_edge("router", "planner")
+    builder.add_conditional_edges(
+        "planner",
+        lambda state: state["selected_agent"],
+        {agent_name: agent_name for agent_name in agents},
+    )
+    for agent_name in agents:
+        builder.add_edge(agent_name, "verifier")
+    builder.add_conditional_edges(
+        "verifier",
+        lambda state: (
+            state["selected_agent"]
+            if state["verification"].get("retry")
+            else "finalize"
+        ),
+        {
+            **{agent_name: agent_name for agent_name in agents},
+            "finalize": "finalize",
+        },
+    )
+    builder.add_edge("finalize", END)
+
+    return AgentGraph(
+        graph=builder.compile(),
+        memory=memory,
+        context_engine=context_engine,
+        capabilities={
+            "manager_agent": [
+                tool.name
+                for tool in (
+                    [*agent_tools, *workspace_tools]
+                    if permissions["manager_access"]
+                    else agent_tools
+                )
+            ],
+            "knowledge_agent": [tool.name for tool in agent_tools],
+            "creative_agent": [tool.name for tool in agent_tools],
+            "work_agent": [
+                tool.name for tool in [*agent_tools, *workspace_tools]
+            ],
+        },
+        usage=usage,
+    )

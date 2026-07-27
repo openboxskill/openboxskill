@@ -1,0 +1,49 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.venv/
+.mempalace-venv/
+dist/
+build/
+dist-*/
+build-*/
+release/
+*.egg-info/
+.env
+mobile/private/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/gradle-*-bin*.zip
+
+# Authoritative local runtime data and user content.
+memory/data/*.jsonl
+memory/data/*.json
+memory/data/uploads/
+memory/data/sessions/
+memory/data/checkpoints.sqlite*
+memory/data/tool_outputs/
+memory/data/qdrant/
+!memory/data/.gitkeep
+
+# Generated speech can contain private assistant responses.
+memory/tts_cache/
+
+# `/api/knowledge-notes` writes private runtime notes into the curated knowledge root.
+# Keep hand-curated directories, but exclude its timestamp-UUID-title filename contract.
+memory/knowledge/????????T????????????Z-????????-*.md
+
+# MemPalace inbox/outbox contain verbatim or derived private conversations.
+memory/mempalace_inbox/*
+memory/mempalace_outbox/
+!memory/mempalace_inbox/.gitkeep
+
+# Future attachment stores must not become part of the source baseline.
+attachments/data/
+
+# Runtime logs may contain prompts, tool traces, paths, and provider metadata.
+logs/*
+!logs/.gitkeep

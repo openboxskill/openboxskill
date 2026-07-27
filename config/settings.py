@@ -1,0 +1,116 @@
+"""Environment-backed settings for Bigbox AI Agent."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Central configuration loaded from environment variables and `.env`."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_name: str = "Bigbox-AI-Agent"
+    app_version: str = "0.2.0"
+    llm_provider: Literal["auto", "qwen", "openai", "local"] = "auto"
+    qwen_api_key: str | None = None
+    qwen_base_url: str = (
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    )
+    qwen_model: str = "qwen3.8-max-preview"
+    qwen_reasoning_effort: Literal["low", "medium", "xhigh"] = "medium"
+    qwen_temperature: float = Field(default=0.6, ge=0.6, le=2.0)
+    openai_api_key: str | None = None
+    openai_model: str = "gpt-4o-mini"
+    openai_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    bigbox_memory_dir: Path = Path("memory/data")
+    usage_log_path: Path = Path("logs/usage.jsonl")
+    context_max_characters: int = Field(default=24_000, ge=2_000, le=200_000)
+    context_recent_messages: int = Field(default=12, ge=2, le=100)
+    context_long_term_limit: int = Field(default=5, ge=0, le=50)
+    context_knowledge_limit: int = Field(default=3, ge=0, le=20)
+    memory_backend: Literal["auto", "local", "mempalace"] = "auto"
+    mempalace_wing: str = "bigbox-personal"
+    mempalace_palace_path: Path | None = None
+    mempalace_python: Path | None = None
+    mempalace_command: str = "mempalace"
+    mempalace_background_ingest: bool = True
+    mempalace_timeout_seconds: int = Field(default=120, ge=5, le=600)
+    mempalace_shutdown_timeout_seconds: float = Field(default=5.0, ge=0.0, le=60.0)
+    mempalace_wake_up_max_characters: int = Field(default=4_000, ge=0, le=20_000)
+    database_url: str = "postgresql://postgres:postgres@localhost:5432/bigbox_agent"
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str | None = None
+    n8n_webhook_url: str | None = None
+    n8n_api_key: str | None = None
+    agent_workspace: Path = Path(".")
+    enable_command_tools: bool = True
+    enable_codex_tool: bool = True
+    enable_factory_tool: bool = True
+    factory_api_key: str | None = None
+    factory_model: str | None = None
+    factory_autonomy: Literal["low", "medium"] = "low"
+    enable_kimi_tool: bool = True
+    kimi_model: str | None = None
+    enable_cursor_cloud_tool: bool = True
+    cursor_api_key: str | None = None
+    cursor_base_url: str = "https://api.cursor.com"
+    cursor_model: str | None = None
+    log_level: str = "INFO"
+    web_host: str = "127.0.0.1"
+    web_port: int = Field(default=8000, ge=1, le=65535)
+
+    @property
+    def online_mode(self) -> bool:
+        """Whether a cloud-backed runtime can be created."""
+        return self.active_provider != "local"
+
+    @property
+    def resolved_agent_workspace(self) -> Path:
+        """Resolve the source workspace independently of a release-folder cwd."""
+        configured = self.agent_workspace.expanduser()
+        if configured.is_absolute() or configured != Path("."):
+            return configured.resolve()
+        current = Path.cwd().resolve()
+        for candidate in (current, *current.parents):
+            if (
+                (candidate / "pyproject.toml").is_file()
+                and (candidate / "main.py").is_file()
+                and all(
+                    (candidate / directory).is_dir()
+                    for directory in ("web", "memory", "config")
+                )
+            ):
+                return candidate
+        return current
+
+    @property
+    def active_provider(self) -> Literal["qwen", "openai", "local"]:
+        """Resolve the configured provider with a safe fallback chain."""
+        if self.llm_provider == "local":
+            return "local"
+        if self.llm_provider == "qwen":
+            return "qwen" if self.qwen_api_key else "local"
+        if self.llm_provider == "openai":
+            return "openai" if self.openai_api_key else "local"
+        if self.qwen_api_key:
+            return "qwen"
+        if self.openai_api_key:
+            return "openai"
+        return "local"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return a cached application settings object."""
+    return Settings()

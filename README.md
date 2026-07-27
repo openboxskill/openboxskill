@@ -1,0 +1,430 @@
+# Bigbox-AI-Agent v0.2
+
+Bigbox-AI-Agent 是一个面向个人使用的 AI 操作系统骨架。它以 AI 总管为入口，通过
+LangGraph 编排任务路由，调用知识库、工作执行或创意 Agent，并使用本地长期记忆记录
+任务。首版同时保留 OpenAI、PostgreSQL、Qdrant、n8n、Codex、Factory.ai 和
+Kimi Code 的扩展边界。
+
+## 核心能力
+
+- AI 总管接收需求并建立任务上下文
+- Router 将任务分类为 `research`、`coding`、`writing`、`analysis` 或 `automation`
+- LangGraph 执行 `START -> Manager -> Router -> Sub Agent -> END`
+- 四个职责明确的 Agent：总管、知识库、工作执行、创意
+- 用户资料、对话记录、知识文件三类本地记忆接口
+- 独立 MemPalace 个人记忆侧车、异步归档与分层语义召回
+- 基于 LangChain `StructuredTool` 的工具注册框架
+- 默认优先使用 Qwen3.8 Token Plan，其次 OpenAI；无 Key 时进入本地模式
+- 本地 FastAPI Web Console：对话、状态、路由轨迹与任务档案
+- AG-UI 标准事件流：实时展示运行生命周期、路由、Agent 步骤和回复分片
+- Context Engine v0.2：分层组装、线程持久化、上下文预算与重启恢复
+- 本地用量账本：按 Provider 统计调用、耗时、成功率和可用 Token 元数据
+- 多模态输入：截图粘贴、文件拖拽、PDF/Office 文档解析与视频关键帧
+- Work Agent 执行能力：工作区文件、受控命令、Codex CLI、Factory Droid、
+  Kimi Code、Cursor Cloud Agents 与 n8n
+
+## 系统架构
+
+```mermaid
+flowchart TD
+    START([START]) --> Manager["Manager Agent<br/>接收与理解需求"]
+    Manager --> Router["Agent Router<br/>任务分类"]
+    Router -->|research / analysis| Knowledge["Knowledge Agent"]
+    Router -->|coding / automation| Work["Work Agent"]
+    Router -->|writing| Creative["Creative Agent"]
+    Knowledge --> Memory["Memory Manager<br/>MemPalace + Local JSONL"]
+    Work --> Tools["Tools<br/>Codex / Factory.ai / Kimi / Cursor Cloud / n8n"]
+    Creative --> Memory
+    Memory --> END([END])
+    Tools --> END
+```
+
+LangGraph 提供有状态工作流编排；LangChain 负责模型、消息和工具连接。Qwen 使用
+OpenAI 兼容协议接入 `ChatOpenAI`，工作流本身不直接依赖具体模型或存储实现。
+
+### Context Engine v0.2
+
+每次 Agent 调用前，Context Engine 按优先级组装一个有界的 Context Bundle：
+
+1. 当前任务状态与路由
+2. 同一 AG-UI thread 的近期对话
+3. 用户画像
+4. MemPalace/Qdrant 长期语义记忆
+5. 本地知识库命中
+6. 当前任务的工具结果
+
+会话保存在 `memory/data/sessions/<thread-id>.json`，因此刷新页面或重启桌面应用后仍能
+恢复。默认最大上下文为 24,000 字符；超过预算时优先保留任务状态和近期对话，低优先级
+层会截断。模型响应中的 `context_stats` 会记录实际使用量、各层命中数和是否发生截断。
+
+```mermaid
+flowchart LR
+    AGUI["AG-UI Thread"] --> Context["Context Engine"]
+    Session["Session Store"] --> Context
+    Profile["User Profile"] --> Context
+    Memory["MemPalace / Qdrant"] --> Context
+    Knowledge["Knowledge Files"] --> Context
+    Tools["Tool Results"] --> Context
+    Context --> Budget["Priority + Budget"]
+    Budget --> Agent["Specialist Agent"]
+```
+
+## 项目结构
+
+```text
+Bigbox-AI-Agent/
+├── main.py
+├── config/
+│   └── settings.py
+├── core/
+│   ├── agent.py
+│   ├── graph.py
+│   └── router.py
+├── agents/
+│   ├── manager_agent.py
+│   ├── knowledge_agent.py
+│   ├── work_agent.py
+│   └── creative_agent.py
+├── memory/
+│   ├── memory.py
+│   ├── mempalace.py
+│   ├── data/
+│   ├── mempalace_inbox/
+│   └── knowledge/
+├── tools/
+│   ├── registry.py
+│   ├── file_tool.py
+│   ├── search_tool.py
+│   └── api_tool.py
+├── web/
+│   ├── app.py
+│   └── static/
+│       ├── index.html
+│       ├── styles.css
+│       └── app.js
+├── workflows/
+│   └── tasks.yaml
+├── logs/
+├── tests/
+├── requirements.txt
+├── pyproject.toml
+├── .env.example
+└── README.md
+```
+
+`src/bigbox_agent/` 是首轮原型保留的兼容核心，不参与当前 `main.py` 的 LangGraph 主流程。
+
+## 安装
+
+需要 Python 3.11 或更高版本。
+
+```powershell
+git clone <your-repository-url>
+cd Bigbox-AI-Agent
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+开发与测试安装：
+
+```powershell
+python -m pip install -e ".[dev]"
+```
+
+启用 MemPalace 长期记忆（推荐安装到独立虚拟环境）：
+
+```powershell
+py -3.13 -m venv .mempalace-venv
+.mempalace-venv\Scripts\python.exe -m pip install "mempalace>=3.3,<4.0"
+.mempalace-venv\Scripts\mempalace.exe init memory\mempalace_inbox --yes --no-llm
+```
+
+仓库根目录使用标准名称 `.mempalace-venv` 时，开发版会自动发现侧车；发布版或自定义
+安装位置仍建议显式设置 `MEMPALACE_PYTHON` 与 `MEMPALACE_COMMAND`。
+
+未来启用 PostgreSQL 与 Qdrant 客户端：
+
+```powershell
+python -m pip install -e ".[infrastructure]"
+```
+
+## 环境变量
+
+复制配置模板：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+主要变量：
+
+| 变量 | 用途 | 是否必需 |
+|---|---|---|
+| `LLM_PROVIDER` | `auto`、`qwen`、`openai` 或 `local` | 否 |
+| `QWEN_API_KEY` | Token Plan 专属 Key | 使用 Qwen 时 |
+| `QWEN_BASE_URL` | Token Plan OpenAI 兼容端点 | 否 |
+| `QWEN_MODEL` | 默认 `qwen3.8-max-preview` | 否 |
+| `QWEN_REASONING_EFFORT` | `low`、`medium` 或 `xhigh` | 否 |
+| `QWEN_TEMPERATURE` | Qwen3.8 温度，最低 0.6 | 否 |
+| `OPENAI_API_KEY` | OpenAI API Key | 否；为空时使用本地模式 |
+| `OPENAI_MODEL` | ChatOpenAI 模型名 | 否 |
+| `OPENAI_TEMPERATURE` | 模型温度 | 否 |
+| `BIGBOX_MEMORY_DIR` | 本地记忆目录 | 否 |
+| `USAGE_LOG_PATH` | 本地用量账本路径，默认 `logs/usage.jsonl` | 否 |
+| `CONTEXT_MAX_CHARACTERS` | 单次模型调用的上下文字符预算，默认 24000 | 否 |
+| `CONTEXT_RECENT_MESSAGES` | 每个 thread 保留的近期消息数，默认 12 | 否 |
+| `CONTEXT_LONG_TERM_LIMIT` | 长期语义记忆最大召回数，默认 5 | 否 |
+| `CONTEXT_KNOWLEDGE_LIMIT` | 本地知识文件最大命中数，默认 3 | 否 |
+| `AGENT_WORKSPACE` | Work Agent工作区；显式路径优先，默认会从发布目录向上识别源码根 | 否 |
+| `ENABLE_COMMAND_TOOLS` | 启用受控项目命令，默认 true | 否 |
+| `ENABLE_CODEX_TOOL` | 本机存在 Codex CLI 时启用委托工具，默认 true | 否 |
+| `ENABLE_FACTORY_TOOL` | 本机存在 Droid CLI 时启用 Factory 委托，默认 true | 否 |
+| `FACTORY_API_KEY` | Factory Droid 认证密钥，只从环境变量读取 | 使用 Factory 时 |
+| `FACTORY_MODEL` | 可选 Droid 模型 ID；为空时使用 Factory 默认模型 | 否 |
+| `FACTORY_AUTONOMY` | `low` 或 `medium`，默认 `low` | 否 |
+| `ENABLE_KIMI_TOOL` | 本机存在 Kimi Code CLI 时启用委托工具，默认 true | 否 |
+| `KIMI_MODEL` | 可选 Kimi 模型别名；为空时使用本机默认配置 | 否 |
+| `ENABLE_CURSOR_CLOUD_TOOL` | 配置 Cursor Key 后启用 Cloud Agent，默认 true | 否 |
+| `CURSOR_API_KEY` | Cursor Cloud Agents API Key，仅从本机环境读取 | 使用 Cursor 时 |
+| `CURSOR_MODEL` | 可选 Cursor Cloud 模型 ID | 否 |
+| `MEMORY_BACKEND` | `auto`、`local` 或 `mempalace` | 否 |
+| `MEMPALACE_WING` | 个人记忆 wing，默认 `bigbox-personal` | 否 |
+| `MEMPALACE_PALACE_PATH` | 自定义 palace 路径 | 否 |
+| `MEMPALACE_PYTHON` | 隔离 MemPalace 环境的 Python 路径 | 使用侧车时 |
+| `MEMPALACE_COMMAND` | 隔离环境的 `mempalace` 命令路径 | 使用侧车时 |
+| `MEMPALACE_BACKGROUND_INGEST` | 后台异步处理持久 Outbox | 否 |
+| `MEMPALACE_TIMEOUT_SECONDS` | 侧车命令超时 | 否 |
+| `MEMPALACE_SHUTDOWN_TIMEOUT_SECONDS` | 应用退出时等待Worker的秒数 | 否 |
+| `MEMPALACE_WAKE_UP_MAX_CHARACTERS` | L0/L1 核心记忆字符预算 | 否 |
+| `DATABASE_URL` | PostgreSQL 连接地址 | 第二阶段 |
+| `QDRANT_URL` | Qdrant 服务地址 | 第二阶段 |
+| `QDRANT_API_KEY` | Qdrant API Key | 第二阶段 |
+| `N8N_WEBHOOK_URL` | n8n Webhook 地址 | 集成时 |
+| `WEB_HOST` | Web Console 监听地址，默认 `127.0.0.1` | 否 |
+| `WEB_PORT` | Web Console 端口，默认 `8000` | 否 |
+
+`.env` 已被 Git 忽略，不要把真实密钥提交到仓库。
+
+## 配置 Qwen3.8 主 Agent
+
+Qwen3.8 Token Plan 的 Key 以 `sk-sp-` 开头，必须使用 Token Plan 专属端点，不能和
+按量付费 DashScope Base URL 混用：
+
+```dotenv
+LLM_PROVIDER=qwen
+QWEN_API_KEY=在控制台重新生成的密钥
+QWEN_BASE_URL=https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+QWEN_MODEL=qwen3.8-max-preview
+QWEN_REASONING_EFFORT=xhigh
+QWEN_TEMPERATURE=0.6
+```
+
+`LLM_PROVIDER=auto` 时的优先级是 Qwen → OpenAI → 本地模式。Manager 会首先使用
+Qwen3.8 分析目标和约束，Router 再选择专业 Agent，专业 Agent 复用同一个模型完成最终
+执行。`qwen3.8-max-preview` 是始终开启思考的预览模型，当前仅 Token Plan 可用。
+
+## 启动
+
+### 桌面应用（推荐）
+
+Windows 直接双击项目根目录中的 `启动 Bigbox.bat`。Bigbox 会在独立桌面窗口中打开，
+自动选择可用的本机端口；不需要打开浏览器，也不需要记住端口号。关闭桌面窗口后，
+对应的后台服务会一并停止。
+
+也可以从命令行启动：
+
+```powershell
+python main.py --desktop
+```
+
+### 命令行
+
+交互模式：
+
+```powershell
+python main.py
+```
+
+然后输入：
+
+```text
+帮我制定一个AI创业计划
+```
+
+执行链为：
+
+```text
+Manager Agent
+  -> Router: writing
+  -> Creative Agent
+  -> structured result
+```
+
+单次运行适合测试或自动化调用：
+
+```powershell
+python main.py --once "帮我制定一个AI创业计划"
+```
+
+输出包括 Manager 接单结果、路由信息、执行 Agent、运行模式和最终内容。
+
+## Web Console
+
+Web Console 默认通过 `POST /api/ag-ui` 使用
+[AG-UI](https://docs.ag-ui.com/) 的 SSE 事件协议。当前支持：
+
+- `RUN_STARTED` / `RUN_FINISHED` / `RUN_ERROR`
+- `STEP_STARTED` / `STEP_FINISHED`
+- `TEXT_MESSAGE_START` / `TEXT_MESSAGE_CONTENT` / `TEXT_MESSAGE_END`
+- `STATE_SNAPSHOT`
+- `bigbox.routing` 自定义路由事件
+
+原有 `POST /api/chat` JSON 接口继续保留，供 CLI、n8n 和旧客户端兼容使用。
+
+启动本地控制台：
+
+```powershell
+python main.py --web
+```
+
+浏览器打开：
+
+```text
+http://127.0.0.1:8000
+```
+
+控制台提供：
+
+- Qwen/OpenAI/本地 provider 和当前模型状态
+- MemPalace/本地 Memory 状态
+- 浏览器对话输入
+- Router 任务类型、目标 Agent 和路由原因
+- Memory 命中数量
+- 最近任务档案
+- FastAPI 调试文档：`http://127.0.0.1:8000/api/docs`
+- 模型控制舱：切换 Qwen/OpenAI/Local、模型 ID、推理力度和温度
+
+模型控制舱可以更新本地 API Key。读取配置时后端只返回“已配置/未配置”，永远不会把
+Key 原文发回浏览器；Key 输入框留空会保留现有值。保存后 LangGraph 运行时会自动重建，
+下一条任务立即使用新模型。
+
+默认只监听本机回环地址。不要把 `WEB_HOST` 改为 `0.0.0.0` 暴露到公网，除非已经增加
+认证、HTTPS、限流和防火墙规则。
+
+## Memory API
+
+```python
+from memory.memory import MemoryManager
+
+memory = MemoryManager("memory/data")
+memory.save_user_info({"name": "Bigbox", "goal": "构建个人AI操作系统"})
+memory.add_knowledge("profile.md", "# 我的知识库")
+matches = memory.search_knowledge("知识库")
+history = memory.get_conversations(limit=10)
+```
+
+`MEMORY_BACKEND=auto` 是默认设置：配置 `MEMPALACE_PYTHON` 后启用隔离侧车；若
+MemPalace 直接安装在 Bigbox 环境中，也可兼容启用；两者都没有时回退本地 JSONL。
+每次任务前，从个人 wing 加载 L0/L1 核心记忆，并在该 wing 内执行 L3 语义召回；
+每次任务后把原始 transcript 写入持久 Outbox，由后台侧车异步建索引。
+
+默认不在交互请求中运行较重的 embedding。可以定期批量索引：
+
+```powershell
+.mempalace-venv\Scripts\mempalace.exe mine memory/mempalace_inbox --mode convos --wing bigbox-personal
+```
+
+默认设置 `MEMPALACE_BACKGROUND_INGEST=true` 后会自动异步调用官方 CLI。无论
+MemPalace 是否可用，本地 JSONL 审计记录都会保留。
+
+`VectorMemory` 协议仍允许未来接入 Qdrant。结构化任务与审计数据未来可迁移到
+PostgreSQL；连接信息已进入 Settings，但 v0.1 不主动连接外部数据库。
+
+## 添加新的 Agent
+
+1. 在 `agents/` 创建继承 `BaseAgent` 的类。
+2. 在 `core/graph.py` 的 `agents` 字典注册实例。
+3. 在 `AgentRouter` 中增加任务类型映射。
+4. 为 LangGraph 增加节点、条件路由和到 `END` 的边。
+5. 添加路由和图执行测试。
+
+```python
+from core.agent import BaseAgent
+
+
+class FinanceAgent(BaseAgent):
+    def __init__(self, model=None):
+        super().__init__(
+            name="finance_agent",
+            role="财务Agent",
+            system_prompt="你负责预算、现金流和财务风险分析。",
+            model=model,
+        )
+```
+
+## 添加工具
+
+当前 Work Agent 会自动加载：
+
+- `list_workspace_files` / `read_workspace_file` / `write_workspace_file`
+- `run_project_command`
+- `delegate_to_codex`（检测到本机 Codex CLI 时）
+- `delegate_to_factory_droid`（检测到 Factory Droid CLI 时）
+- `delegate_to_kimi_code`（检测到 Kimi Code CLI 时）
+- `delegate_to_cursor_cloud`（配置 Cursor Cloud API Key 后）
+- `get_cursor_cloud_usage`（查询 Cursor 官方 Token 用量）
+- `read_web_page`
+- `call_n8n_webhook`（配置 `N8N_WEBHOOK_URL` 后）
+
+项目命令不经过 shell，只允许工作区 Python 脚本、pytest、Ruff、compileall 与只读 Git
+命令。文件工具禁止访问 `.env`、`.git` 和 Context Engine 会话数据。Codex 使用
+`workspace-write` 沙箱运行；写入和执行类工具只提供给 Work Agent。
+
+Kimi Code 默认保留 CLI 自身的权限确认，不开启自动授权。只有用户明确要求修改项目，
+且工具调用传入 `allow_edits=true` 时才启用 `--auto`；集成不会使用 `--yolo`。
+
+```python
+from tools.registry import ToolRegistry
+
+registry = ToolRegistry()
+
+
+def create_task(title: str) -> dict[str, str]:
+    """Create one work task."""
+    return {"title": title, "status": "created"}
+
+
+registry.register_function(
+    create_task,
+    name="create_task",
+    description="创建一条工作任务",
+)
+```
+
+`ExternalAPITool` 可作为 n8n、Codex、Factory.ai 和其他 Web API 的统一 JSON 连接基础；
+生产环境应增加域名白名单、重试、速率限制、审批与审计。
+
+## 测试
+
+```powershell
+python -m pytest -q
+python -m ruff check .
+python -m compileall -q core agents config memory tools
+```
+
+## v0.1 边界与下一步
+
+- 当前 Router 是透明的关键词评分，后续可升级为 Qwen 结构化路由。
+- 当前 Memory 使用本地 JSONL 可靠落盘，并可通过 MemPalace 进行语义召回。
+- Work Agent 已开放受控文件、命令和 Codex 工具；下一阶段增加逐次权限审批与工具审计。
+- 下一阶段建议实现 Agent 间委派、LangGraph checkpoint、PostgreSQL/Qdrant 适配器。
+
+## 参考
+
+- [LangGraph 官方概览](https://docs.langchain.com/oss/python/langgraph/overview)
+- [LangChain Tools 官方文档](https://docs.langchain.com/oss/python/langchain/tools)
+- [ChatOpenAI 官方集成文档](https://docs.langchain.com/oss/python/integrations/chat/openai)
+- [MemPalace 官方 Python API](https://mempalaceofficial.com/reference/python-api.html)
+- [Qwen Token Plan 快速开始](https://platform.qianwenai.com/docs/token-plan/quickstart)
+- [Qwen 文本生成模型](https://platform.qianwenai.com/docs/developer-guides/getting-started/text-generation-models)

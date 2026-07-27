@@ -1,0 +1,46 @@
+name: bigbox-relay
+
+networks:
+  relay-net:
+    name: bigbox-relay-net
+    internal: false
+
+volumes:
+  relay_data:
+    name: bigbox-relay-data
+
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bigbox-relay
+    restart: unless-stopped
+    env_file: ${BIGBOX_RELAY_ENV_FILE:-.env}
+    environment:
+      TZ: Asia/Shanghai
+      BIGBOX_RELAY_DB_PATH: /data/relay.db
+      BIGBOX_RELAY_BLOB_ROOT: /data/blobs
+    ports:
+      - "127.0.0.1:8100:8100"
+    networks:
+      - relay-net
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5)"
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    volumes:
+      - relay_data:/data

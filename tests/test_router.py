@@ -1,0 +1,66 @@
+import pytest
+
+from core.router import AgentRouter
+
+
+@pytest.mark.parametrize(
+    ("input_text", "task_type", "agent"),
+    [
+        ("你好，今天怎么样？", "conversation", "manager_agent"),
+        ("随便聊聊", "conversation", "manager_agent"),
+        ("帮我研究向量数据库", "research", "knowledge_agent"),
+        ("写一个Python程序", "coding", "work_agent"),
+        ("写一份创业计划", "writing", "creative_agent"),
+        ("分析项目风险", "analysis", "knowledge_agent"),
+        ("用n8n实现自动化", "automation", "work_agent"),
+    ],
+)
+def test_router_selects_specialist(input_text, task_type, agent):
+    decision = AgentRouter().route(input_text)
+    assert decision.task_type == task_type
+    assert decision.agent_name == agent
+
+
+def test_router_defaults_unclassified_input_to_manager():
+    decision = AgentRouter().route("我刚刚到家")
+
+    assert decision.task_type == "conversation"
+    assert decision.agent_name == "manager_agent"
+    assert decision.reason == "普通对话，由知知直接回应"
+
+
+@pytest.mark.parametrize("input_text", ["写完了吗", "帮我写个备注", "这篇文章看完了吗"])
+def test_broad_writing_words_do_not_trigger_creative_agent(input_text):
+    decision = AgentRouter().route(input_text)
+
+    assert decision.task_type == "conversation"
+    assert decision.agent_name == "manager_agent"
+
+
+def test_current_message_does_not_match_keywords_from_history():
+    decision = AgentRouter().route_with_context(
+        "我刚刚到家",
+        [
+            {"role": "user", "content": "帮我写一篇文章"},
+            {"role": "assistant", "content": "文章已经完成"},
+        ],
+    )
+
+    assert decision.task_type == "conversation"
+    assert decision.agent_name == "manager_agent"
+
+
+def test_explicit_follow_up_inherits_only_the_latest_prior_user_intent():
+    decision = AgentRouter().route_with_context(
+        "继续",
+        [
+            {"role": "user", "content": "分析旧项目风险"},
+            {"role": "assistant", "content": "旧项目分析完成"},
+            {"role": "user", "content": "帮我写一篇文章"},
+            {"role": "assistant", "content": "这是初稿"},
+        ],
+    )
+
+    assert decision.task_type == "writing"
+    assert decision.agent_name == "creative_agent"
+    assert decision.reason.startswith("跟进最近用户意图：")

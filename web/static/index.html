@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#11120f">
+    <title>Bigbox AI Agent</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <link rel="stylesheet" href="/static/usage.css">
+    <script src="/static/app.js?v=0.2.4" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Bigbox AI Agent 首页">
+        <span class="brand-mark">B</span>
+        <span><strong>BIGBOX</strong><small>AI AGENT</small></span>
+      </a>
+      <div class="workspace-name"><span>黄枫谷</span><b>/</b><strong>知知洞府</strong></div>
+      <div class="top-actions">
+        <span class="connection"><i></i><span id="provider">连接中</span></span>
+      </div>
+    </header>
+
+    <main class="workbench">
+      <aside class="sessions-sidebar">
+        <button id="new-task" class="new-task" type="button"><span>＋</span> 新建历练</button>
+        <button id="config-center-open" class="config-center-open" type="button">
+          <span>◇</span><strong>天机阁</strong><small>系统配置与能力管理</small>
+        </button>
+        <section class="project-navigator">
+          <div class="sidebar-title"><span>项目灵图</span><button id="project-open" type="button">切换</button></div>
+          <button id="current-project-card" class="current-project-card" type="button">
+            <i>⌘</i><span><strong>选择项目</strong><small>让知知准确定位工作目录</small></span>
+          </button>
+          <div id="project-tree-inline" class="project-tree-inline"></div>
+        </section>
+        <label class="search-box">
+          <span>⌕</span>
+          <input id="session-search" type="search" placeholder="搜索任务">
+        </label>
+        <div class="sidebar-title"><span>项目与会话</span><button id="refresh-history" type="button">刷新</button></div>
+        <nav id="history-list" class="history-list" aria-label="历史任务">
+          <p class="empty-state">正在读取…</p>
+        </nav>
+        <footer class="sidebar-footer">
+          <div><span>记忆</span><strong id="memory">—</strong></div>
+          <div><span>版本</span><strong id="version">—</strong></div>
+        </footer>
+      </aside>
+
+      <section class="chat-workspace">
+        <header class="chat-header">
+          <div>
+            <p class="eyebrow">CURRENT CULTIVATION</p>
+            <h1 id="chat-title">新历练</h1>
+            <button id="mobile-project-open" class="mobile-project-pill" type="button">
+              <span>未选择项目</span><b>›</b>
+            </button>
+          </div>
+          <div class="run-controls">
+            <span id="run-state" class="run-state">待命</span>
+            <button id="stop-run" class="stop-run" type="button" hidden>停止任务</button>
+          </div>
+        </header>
+
+        <section id="conversation" class="conversation" aria-live="polite">
+          <div id="welcome" class="welcome">
+            <span class="welcome-mark">B</span>
+            <h2>今日修行，推进何事？</h2>
+            <p>输入目标，知知会分析任务、选择 Agent，并显示执行轨迹。</p>
+            <div class="suggestions">
+              <button type="button" data-prompt="帮我制定一个AI创业计划">制定 AI 创业计划</button>
+              <button type="button" data-prompt="分析这个项目下一阶段最重要的三个任务">分析项目优先级</button>
+              <button type="button" data-prompt="为我的产品写一份清晰的介绍">撰写产品介绍</button>
+            </div>
+          </div>
+        </section>
+
+        <form id="command-form" class="composer">
+          <div id="attachment-rail" class="attachment-rail" hidden></div>
+          <textarea id="command" name="command" rows="2" maxlength="20000"
+            placeholder="给 Bigbox 一个任务…（Ctrl + Enter 执行）"></textarea>
+          <div class="composer-row">
+            <div class="composer-tools">
+              <button id="attach-button" class="attach-button" type="button" aria-label="添加附件">＋ 附件</button>
+              <input id="attachment-input" type="file" multiple hidden
+                accept="image/*,video/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json,.yaml,.yml">
+              <span>图片 · PDF · Office · 视频</span>
+            </div>
+            <button id="submit-button" type="submit" aria-label="执行任务">
+              <span>执行</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+            </button>
+          </div>
+        </form>
+        <div id="drop-zone" class="drop-zone" aria-hidden="true">
+          <strong>DROP TO BIGBOX</strong><span>释放文件，加入当前任务</span>
+        </div>
+      </section>
+
+      <aside class="inspector">
+        <header><p class="eyebrow">FORMATION TRACE</p><h2>护法阵盘</h2></header>
+        <section class="inspector-section">
+          <h3>任务阵图</h3>
+          <ol class="workflow">
+            <li id="step-manager"><i>1</i><div><strong>知知</strong><span>理解目标与统筹任务</span></div><b>待命</b></li>
+            <li id="step-router"><i>2</i><div><strong>Router</strong><span>识别任务类型</span></div><b>待命</b></li>
+            <li id="step-plan"><i>3</i><div><strong>Plan</strong><span>拆解可执行计划</span></div><b>待命</b></li>
+            <li id="step-agent"><i>4</i><div><strong>Execute</strong><span>调用工具持续执行</span></div><b>待命</b></li>
+            <li id="step-verify"><i>5</i><div><strong>Verify</strong><span>检查结果并自动纠错</span></div><b>待命</b></li>
+          </ol>
+        </section>
+        <section class="inspector-section execution-progress">
+          <h3>实时执行</h3>
+          <ol id="progress-list" class="progress-list">
+            <li class="progress-empty">等待任务开始</li>
+          </ol>
+        </section>
+        <section class="inspector-section">
+          <h3>本次推演</h3>
+          <dl class="details">
+            <div><dt>任务类型</dt><dd id="detail-task">—</dd></div>
+            <div><dt>执行 Agent</dt><dd id="detail-agent">—</dd></div>
+            <div><dt>记忆命中</dt><dd id="detail-memory">—</dd></div>
+            <div><dt>耗时</dt><dd id="detail-duration">—</dd></div>
+          </dl>
+        </section>
+        <section class="inspector-section">
+          <h3>灵力账簿</h3>
+          <dl id="usage-list" class="details">
+            <div><dt>总调用</dt><dd id="usage-total">0</dd></div>
+          </dl>
+          <div id="usage-provider-cards" class="usage-provider-cards"></div>
+          <small class="usage-note">记录调用、耗时和模型返回的 Token；不保存提示词和密钥。</small>
+        </section>
+      </aside>
+    </main>
+
+    <aside id="model-panel" class="model-panel config-center" aria-hidden="true">
+      <div class="panel-head">
+        <div><p class="eyebrow">TIANJI PAVILION</p><h2>天机阁 · 系统配置中心</h2></div>
+        <button id="model-close" aria-label="关闭模型控制" type="button">×</button>
+      </div>
+      <nav class="config-nav" aria-label="配置分类">
+        <button class="active" data-config-tab="models" type="button"><i>灵</i><span>灵根功法<small>模型</small></span></button>
+        <button data-config-tab="agents" type="button"><i>府</i><span>洞府分身<small>Agents</small></span></button>
+        <button data-config-tab="permissions" type="button"><i>令</i><span>仙府令牌<small>权限</small></span></button>
+        <button data-config-tab="skills" type="button"><i>经</i><span>藏经阁<small>Skills</small></span></button>
+        <button data-config-tab="mcp" type="button"><i>阵</i><span>传送法阵<small>MCP</small></span></button>
+        <button data-config-tab="integrations" type="button"><i>器</i><span>百宝囊<small>集成</small></span></button>
+      </nav>
+      <form id="model-form" class="model-form config-pane active" data-config-pane="models">
+        <header class="realm-heading"><span>主修灵根</span><h3>模型与云端大脑</h3><p>选择主模型、推理强度和降级路径。</p></header>
+        <div class="config-divider"><span>主模型</span></div>
+        <label><span>Provider</span><select id="model-provider" name="provider">
+          <option value="auto">Auto / 自动降级</option><option value="qwen">Qwen Token Plan</option>
+          <option value="openai">OpenAI</option><option value="local">Local Planner</option>
+        </select></label>
+        <label id="model-id-field"><span>Model ID</span><input id="model-id" name="model" maxlength="200" required></label>
+        <label id="reasoning-field"><span>Reasoning effort</span><select id="reasoning-effort" name="reasoning_effort">
+          <option value="low">Low</option><option value="medium">Medium</option><option value="xhigh">XHigh</option>
+        </select></label>
+        <label id="temperature-field"><span>Temperature</span><input id="model-temperature" name="temperature"
+          type="number" min="0" max="2" step="0.1" required></label>
+        <label id="key-field"><span>API Key</span><input id="model-api-key" name="api_key" type="password"
+          autocomplete="new-password" placeholder="留空则保留现有 Key"><small id="key-status">Key 状态加载中</small></label>
+        <div class="security-note"><strong>本机密钥</strong><p>Key 仅写入本机 .env，读取接口不会返回原文。</p></div>
+        <button class="save-model" id="save-model" type="submit">保存并热切换</button>
+        <p id="model-feedback" class="model-feedback" aria-live="polite"></p>
+      </form>
+      <section class="config-pane" data-config-pane="agents">
+        <header class="realm-heading"><span>洞府分身</span><h3>Agent 调度阵列</h3><p>知知负责交流和调度，专业分身处理明确任务。</p></header>
+        <div class="agent-realm-grid">
+          <article><i>知</i><div><strong>知知</strong><span>主 Agent · 普通交流与任务调度</span></div><b>主峰</b></article>
+          <article><i>知</i><div><strong>Knowledge Agent</strong><span>研究、检索、分析与知识库</span></div><b>藏书峰</b></article>
+          <article><i>工</i><div><strong>Work Agent</strong><span>代码、自动化与工具执行</span></div><b>炼器峰</b></article>
+          <article><i>创</i><div><strong>Creative Agent</strong><span>文章、文案、故事与创意方案</span></div><b>妙音峰</b></article>
+        </div>
+        <div class="security-note"><strong>调度规则</strong><p>只根据最新用户消息路由；明确跟进时最多继承最近一条用户意图。</p></div>
+      </section>
+      <section class="config-pane" data-config-pane="permissions">
+        <header class="realm-heading"><span>仙府令牌</span><h3>本机权限与授权申请</h3><p>控制知知可以进入哪些目录、可以执行哪类命令。</p></header>
+        <form id="permission-form" class="permission-form">
+          <div class="permission-card">
+            <div><strong>知知直接执行</strong><p>允许主 Agent直接使用文件和命令工具，不必每次转交 Work Agent。</p></div>
+            <label class="switch"><input id="permission-manager" type="checkbox"><i></i></label>
+          </div>
+          <label><span>命令权限</span><select id="permission-command-mode">
+            <option value="off">关闭 · 禁止执行本机命令</option>
+            <option value="controlled">受控 · 测试、检查和只读 Git</option>
+            <option value="full">完整 · 允许任意程序与参数</option>
+          </select></label>
+          <label><span>已授权目录（每行一个绝对路径）</span>
+            <textarea id="permission-roots" rows="7" placeholder="C:\Users\你的名字\Desktop"></textarea>
+          </label>
+          <div class="permission-presets">
+            <button type="button" data-permission-preset="desktop">＋ 桌面</button>
+            <button type="button" data-permission-preset="documents">＋ 文档</button>
+            <button type="button" data-permission-preset="workspace">＋ 当前工作区</button>
+          </div>
+          <div class="danger-note"><strong>完整权限</strong><p>允许执行 Python、Node及其他本机程序。批量删除、覆盖、安装和外部发布仍应由用户明确确认。</p></div>
+          <button class="save-model" type="submit">颁发仙府令牌</button>
+          <p id="permission-feedback" class="model-feedback" aria-live="polite"></p>
+        </form>
+      </section>
+      <section class="config-pane" data-config-pane="skills">
+        <header class="realm-heading"><span>藏经阁</span><h3>Skills 功法管理</h3><p>扫描本机功法，控制它们是否进入 Bigbox 能力清单。</p></header>
+        <div class="capability-toolbar">
+          <input id="skill-search" type="search" placeholder="搜索功法名称、说明或来源">
+          <button id="refresh-capabilities" type="button">重扫藏经阁</button>
+        </div>
+        <div id="skill-summary" class="realm-summary">正在感知功法…</div>
+        <div id="skill-list" class="skill-grid"></div>
+      </section>
+      <section class="config-pane" data-config-pane="mcp">
+        <header class="realm-heading"><span>传送法阵</span><h3>MCP Server 管理</h3><p>添加、编辑、启停、删除并检测外部能力连接。</p></header>
+        <form id="mcp-form" class="mcp-form">
+          <input id="mcp-id" type="hidden">
+          <label><span>法阵名称</span><input id="mcp-name" maxlength="120" required placeholder="例如 Filesystem"></label>
+          <label><span>传输方式</span><select id="mcp-transport">
+            <option value="stdio">stdio / 本地命令</option><option value="http">HTTP</option><option value="sse">SSE</option>
+          </select></label>
+          <label class="mcp-command-field"><span>命令</span><input id="mcp-command" placeholder="例如 npx"></label>
+          <label class="mcp-command-field"><span>参数（每行一个）</span><textarea id="mcp-args" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem"></textarea></label>
+          <label class="mcp-url-field" hidden><span>URL</span><input id="mcp-url" type="url" placeholder="http://127.0.0.1:3000/mcp"></label>
+          <label><span>环境变量（KEY=VALUE，每行一个）</span><textarea id="mcp-environment" rows="3" placeholder="密钥仅保存在本机配置"></textarea></label>
+          <label class="inline-check"><input id="mcp-enabled" type="checkbox" checked><span>启用此法阵</span></label>
+          <div class="mcp-form-actions"><button id="mcp-cancel" type="button" hidden>取消编辑</button><button type="submit">保存法阵</button></div>
+          <p id="mcp-feedback" class="model-feedback" aria-live="polite"></p>
+        </form>
+        <div id="mcp-summary" class="realm-summary">正在感知法阵…</div>
+        <div id="mcp-list" class="mcp-list"></div>
+      </section>
+      <form id="integration-form" class="model-form integration-form config-pane" data-config-pane="integrations">
+        <header class="realm-heading"><span>百宝囊</span><h3>执行器与外部集成</h3><p>管理本地法器、云端服务和自动化入口。</p></header>
+        <div class="config-divider"><span>本地执行器</span></div>
+        <article class="integration-card">
+          <div class="integration-head">
+            <div><strong>Codex CLI</strong><small id="codex-status">检测中</small></div>
+            <label class="switch"><input id="enable-codex" type="checkbox"><i></i></label>
+          </div>
+        </article>
+        <article class="integration-card">
+          <div class="integration-head">
+            <div><strong>Factory Droid</strong><small id="factory-status">检测中</small></div>
+            <label class="switch"><input id="enable-factory" type="checkbox"><i></i></label>
+          </div>
+          <div class="integration-fields">
+            <label><span>API Key</span><input id="factory-key" type="password" autocomplete="new-password"
+              placeholder="留空则保留现有 Key"><small id="factory-key-status">读取中</small></label>
+            <label><span>Model</span><input id="factory-model" placeholder="使用 Factory 默认模型"></label>
+            <label><span>Autonomy</span><select id="factory-autonomy">
+              <option value="low">Low</option><option value="medium">Medium</option>
+            </select></label>
+          </div>
+        </article>
+        <article class="integration-card">
+          <div class="integration-head">
+            <div><strong>Kimi Code</strong><small id="kimi-status">检测中</small></div>
+            <label class="switch"><input id="enable-kimi" type="checkbox"><i></i></label>
+          </div>
+          <div class="integration-fields">
+            <label><span>Model</span><input id="kimi-model" placeholder="使用 Kimi 本机默认模型"></label>
+          </div>
+        </article>
+
+        <div class="config-divider"><span>云端与自动化</span></div>
+        <article class="integration-card cursor-card">
+          <div class="integration-head">
+            <div><strong>Cursor Cloud Agents</strong><small id="cursor-status">等待配置</small></div>
+            <label class="switch"><input id="enable-cursor" type="checkbox"><i></i></label>
+          </div>
+          <div class="integration-fields">
+            <label><span>API Key</span><input id="cursor-key" type="password" autocomplete="new-password"
+              placeholder="粘贴新 Key；不会回显"><small id="cursor-key-status">读取中</small></label>
+            <label><span>Base URL</span><input id="cursor-base-url" type="url" required></label>
+            <label><span>Model</span><input id="cursor-model" placeholder="使用 Cursor 默认模型"></label>
+          </div>
+        </article>
+        <article class="integration-card">
+          <div class="integration-head">
+            <div><strong>n8n Webhook</strong><small id="n8n-status">等待配置</small></div>
+          </div>
+          <div class="integration-fields">
+            <label><span>Webhook URL</span><input id="n8n-url" type="url" placeholder="https://..."></label>
+            <label><span>API Key</span><input id="n8n-key" type="password" autocomplete="new-password"
+              placeholder="留空则保留现有 Key"><small id="n8n-key-status">读取中</small></label>
+          </div>
+        </article>
+        <div class="security-note"><strong>安全保存</strong><p>密钥只写入本机 .env；控制台接口仅返回配置状态。</p></div>
+        <button class="save-model" id="save-integrations" type="submit">保存集成并热加载</button>
+        <p id="integration-feedback" class="model-feedback" aria-live="polite"></p>
+      </form>
+    </aside>
+    <div id="project-backdrop" class="project-backdrop"></div>
+    <section id="project-panel" class="project-panel" aria-label="项目上下文">
+      <header>
+        <div><p class="eyebrow">PROJECT CONTEXT</p><h2>项目灵图</h2></div>
+        <button id="project-close" type="button" aria-label="关闭">×</button>
+      </header>
+      <p class="project-help">选择项目、当前目录和关键文件。发送时会把准确路径交给知知及执行工具。</p>
+      <label class="project-search"><span>⌕</span><input id="project-search" type="search" placeholder="搜索项目或文件"></label>
+      <div id="project-list" class="project-list"></div>
+      <div id="project-browser" class="project-browser" hidden>
+        <nav id="project-breadcrumbs" class="project-breadcrumbs"></nav>
+        <div id="project-tree" class="project-tree"></div>
+      </div>
+      <footer>
+        <div id="project-selection-summary">尚未选择项目</div>
+        <button id="project-clear" type="button">清除</button>
+        <button id="project-confirm" type="button">确认上下文</button>
+      </footer>
+    </section>
+
+    <div id="panel-backdrop" class="panel-backdrop"></div>
+  </body>
+</html>

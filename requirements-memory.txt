@@ -1,0 +1,2 @@
+-r requirements.txt
+mempalace>=3.3,<4.0

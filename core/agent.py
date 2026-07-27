@@ -1,0 +1,349 @@
+"""Shared Agent runtime built on LangChain chat models."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from time import monotonic
+from typing import Any, Protocol
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool
+from langchain_openai import ChatOpenAI
+
+from config.settings import Settings
+from core.cancellation import raise_if_cancelled
+from usage.manager import UsageManager, extract_token_usage
+
+NATURAL_RESPONSE_STYLE = """
+表达要求：
+- 像一个长期合作、说话自然的中文助理，不要写成客服、咨询报告或说明书。
+- 先直接回应用户真正关心的事，不要复述问题，不要用“好的”“当然可以”“以下是”等套话开场。
+- 简单问题就简短回答；只有信息确实复杂时才使用小标题或列表，不要固定套用“首先、其次、最后”。
+- 使用具体、平实的词，少用“赋能、闭环、抓手、维度、落地、综上所述”等空泛表达。
+- 不要在结尾机械地说“希望对你有帮助”“如果需要我可以继续”。
+- 可以有明确判断和自然语气，但不要假装拥有未经提供的经历或感受。
+- 用户明确要求正式报告、表格、步骤或特定文风时，以用户要求为准。
+""".strip()
+
+MAX_TOOL_MESSAGE_CHARACTERS = 30_000
+MAX_TOOL_ROUNDS = 16
+
+
+class AgentResult(dict[str, Any]):
+    """JSON-serializable result returned by every Agent."""
+
+
+class AgentProtocol(Protocol):
+    """Contract required by the graph for specialist Agents."""
+
+    name: str
+
+    def run(
+        self,
+        request: str,
+        task_type: str,
+        memory_context: list[dict[str, Any]] | None = None,
+        recent_context: list[dict[str, str]] | None = None,
+        assembled_context: str | None = None,
+        attachments: dict[str, Any] | None = None,
+        execution_directive: str | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgentResult:
+        """Execute a user request and return structured output."""
+
+
+def extract_text_content(content: Any) -> str:
+    """Extract user-facing text while discarding provider reasoning blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+                continue
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") not in {"text", "output_text"}:
+                continue
+            value = block.get("text") or block.get("content")
+            if isinstance(value, str):
+                parts.append(value)
+        return "\n".join(parts).strip()
+    return str(content)
+
+
+@dataclass(slots=True)
+class BaseAgent:
+    """Base implementation with OpenAI and deterministic local fallback modes."""
+
+    name: str
+    role: str
+    system_prompt: str
+    model: BaseChatModel | None = None
+    model_provider: str = "local"
+    tools: list[BaseTool] = field(default_factory=list)
+    usage: UsageManager | None = None
+
+    def run(
+        self,
+        request: str,
+        task_type: str,
+        memory_context: list[dict[str, Any]] | None = None,
+        recent_context: list[dict[str, str]] | None = None,
+        assembled_context: str | None = None,
+        attachments: dict[str, Any] | None = None,
+        execution_directive: str | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> AgentResult:
+        """Run through OpenAI when configured, otherwise create a local plan."""
+        memory_context = memory_context or []
+        recent_context = recent_context or []
+        attachments = attachments or {}
+        recalled_text = "\n".join(
+            f"- {item.get('text', '')}" for item in memory_context if item.get("text")
+        )
+        recent_text = "\n".join(
+            f"{item['role']}: {item['content']}" for item in recent_context
+        )
+        context_text = assembled_context or (
+            f"近期对话：\n{recent_text or '无'}\n"
+            f"长期记忆：\n{recalled_text or '无'}"
+        )
+        tool_trace: list[dict[str, Any]] = []
+        if self.model is not None:
+            prompt_text = (
+                f"任务类型：{task_type}\n"
+                f"用户需求：{request}\n"
+                f"Context Engine 组装的上下文：\n{context_text}\n"
+                f"文档附件内容：\n{attachments.get('text', '') or '无'}\n"
+                f"本轮执行要求：\n{execution_directive or '按目标自主完成；需要动手时直接调用工具。'}\n"
+                "请直接回应需求。结构和篇幅由内容决定。"
+            )
+            image_blocks = [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": image["url"]},
+                }
+                for image in attachments.get("images", [])
+            ]
+            human_content: Any = (
+                [{"type": "text", "text": prompt_text}, *image_blocks]
+                if image_blocks
+                else prompt_text
+            )
+            messages = [
+                SystemMessage(
+                    content=(
+                        f"{self.system_prompt}\n\n{NATURAL_RESPONSE_STYLE}\n\n"
+                        "你可以使用系统实际提供的工具。需要读取链接或调用已配置服务时，"
+                        "直接调用对应工具；不要笼统声称自己没有网络或外部调用能力。"
+                    )
+                ),
+                HumanMessage(content=human_content),
+            ]
+            runnable = (
+                self.model.bind_tools(self.tools)
+                if self.tools and hasattr(self.model, "bind_tools")
+                else self.model
+            )
+            response = self._invoke_model(runnable, messages)
+            tools_by_name = {tool.name: tool for tool in self.tools}
+            for _ in range(MAX_TOOL_ROUNDS):
+                tool_calls = getattr(response, "tool_calls", None) or []
+                if not tool_calls:
+                    break
+                messages.append(response)
+                for call in tool_calls:
+                    raise_if_cancelled()
+                    tool = tools_by_name.get(call["name"])
+                    started = monotonic()
+                    success = False
+                    self._emit_progress(
+                        progress_callback,
+                        {
+                            "type": "tool_started",
+                            "tool": call["name"],
+                            "arguments": list((call.get("args") or {}).keys()),
+                        },
+                    )
+                    if tool is None:
+                        result: object = f"Unknown tool: {call['name']}"
+                    else:
+                        try:
+                            result = tool.invoke(call.get("args", {}))
+                            success = True
+                            self._record_tool_usage(
+                                call["name"],
+                                True,
+                                started,
+                                result,
+                            )
+                        except Exception as exc:  # noqa: BLE001 - tool boundary
+                            self._record_tool_usage(
+                                call["name"],
+                                False,
+                                started,
+                            )
+                            result = f"Tool failed: {type(exc).__name__}: {exc}"
+                    tool_trace.append(
+                        {
+                            "name": call["name"],
+                            "success": success,
+                            "duration_ms": int((monotonic() - started) * 1000),
+                            "summary": str(result)[:1000],
+                        }
+                    )
+                    self._emit_progress(
+                        progress_callback,
+                        {
+                            "type": "tool_finished",
+                            "tool": call["name"],
+                            "success": success,
+                            "duration_ms": int((monotonic() - started) * 1000),
+                            "summary": str(result)[:240],
+                        },
+                    )
+                    tool_content = str(result)
+                    if len(tool_content) > MAX_TOOL_MESSAGE_CHARACTERS:
+                        tool_content = (
+                            tool_content[:MAX_TOOL_MESSAGE_CHARACTERS]
+                            + "\n\n[工具结果过长，已截断；请缩小查询范围后继续。]"
+                        )
+                    messages.append(
+                        ToolMessage(
+                            content=tool_content,
+                            tool_call_id=call["id"],
+                        )
+                    )
+                response = self._invoke_model(runnable, messages)
+            remaining_tool_calls = getattr(response, "tool_calls", None) or []
+            if remaining_tool_calls:
+                tool_trace.append(
+                    {
+                        "name": "agent_tool_round_limit",
+                        "success": False,
+                        "duration_ms": 0,
+                        "summary": (
+                            f"达到 {MAX_TOOL_ROUNDS} 轮工具调用上限，"
+                            f"仍有 {len(remaining_tool_calls)} 个调用等待执行"
+                        ),
+                    }
+                )
+            content = extract_text_content(response.content)
+            mode = self.model_provider
+        else:
+            content = self._offline_response(request, task_type)
+            mode = "local"
+
+        return AgentResult(
+            status="success",
+            agent=self.name,
+            role=self.role,
+            task_type=task_type,
+            mode=mode,
+            request=request,
+            memory_hits=len(memory_context),
+            tool_trace=tool_trace,
+            result=content,
+        )
+
+    @staticmethod
+    def _emit_progress(
+        callback: Callable[[dict[str, Any]], None] | None,
+        event: dict[str, Any],
+    ) -> None:
+        if callback is None:
+            return
+        try:
+            callback(event)
+        except Exception:  # noqa: BLE001 - progress observers cannot break execution
+            return
+
+    def _invoke_model(self, runnable, messages):
+        """Invoke the model and persist provider token metadata when available."""
+        raise_if_cancelled()
+        started = monotonic()
+        try:
+            response = runnable.invoke(messages)
+        except Exception:
+            if self.usage:
+                self.usage.record(
+                    self.model_provider,
+                    "model",
+                    success=False,
+                    duration_ms=int((monotonic() - started) * 1000),
+                )
+            raise
+        raise_if_cancelled()
+        metadata = getattr(response, "usage_metadata", None) or {}
+        if self.usage:
+            self.usage.record(
+                self.model_provider,
+                "model",
+                success=True,
+                duration_ms=int((monotonic() - started) * 1000),
+                input_tokens=int(metadata.get("input_tokens", 0)),
+                output_tokens=int(metadata.get("output_tokens", 0)),
+            )
+        return response
+
+    def _record_tool_usage(
+        self,
+        name: str,
+        success: bool,
+        started: float,
+        result: object | None = None,
+    ) -> None:
+        if not self.usage:
+            return
+        provider = {
+            "delegate_to_codex": "codex",
+            "delegate_to_factory_droid": "factory",
+            "delegate_to_kimi_code": "kimi",
+            "delegate_to_cursor_cloud": "cursor",
+            "get_cursor_cloud_usage": "cursor",
+        }.get(name, "bigbox_tool")
+        tokens = extract_token_usage(result)
+        self.usage.record(
+            provider,
+            "tool",
+            success=success,
+            duration_ms=int((monotonic() - started) * 1000),
+            **tokens,
+        )
+
+    def _offline_response(self, request: str, task_type: str) -> str:
+        """Produce a useful result for local development without an API key."""
+        return (
+            f"已由{self.role}处理“{request}”。\n"
+            f"1. 明确 {task_type} 任务的目标、受众与成功指标。\n"
+            "2. 收集现有资源、约束条件与关键风险。\n"
+            "3. 拆分为可验证的里程碑，先完成最小可行版本。\n"
+            "4. 根据执行反馈持续复盘并调整下一步。"
+        )
+
+
+def create_chat_model(settings: Settings) -> BaseChatModel | None:
+    """Create Qwen/OpenAI through LangChain, or return `None` offline."""
+    provider = settings.active_provider
+    if provider == "local":
+        return None
+    if provider == "qwen":
+        return ChatOpenAI(
+            api_key=settings.qwen_api_key,
+            base_url=settings.qwen_base_url,
+            model=settings.qwen_model,
+            temperature=settings.qwen_temperature,
+            extra_body={
+                "enable_thinking": True,
+                "reasoning_effort": settings.qwen_reasoning_effort,
+            },
+        )
+    return ChatOpenAI(
+        api_key=settings.openai_api_key,
+        model=settings.openai_model,
+        temperature=settings.openai_temperature,
+    )

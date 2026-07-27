@@ -76,7 +76,7 @@ def test_shadow_report_contains_rule_and_llm_comparison(tmp_path: Path) -> None:
             }
 
     class Model:
-        def with_structured_output(self, _schema, *, include_raw=False):
+        def with_structured_output(self, _schema, *, include_raw=False, **_kwargs):
             assert include_raw is True
             return Runnable()
 
@@ -95,6 +95,10 @@ def test_shadow_report_contains_rule_and_llm_comparison(tmp_path: Path) -> None:
     assert report.status == "complete"
     assert report.metrics.decision_model_calls == 2
     assert report.metrics.estimated_decision_tokens == 6
+    assert report.metrics.model_fallback_rate == 0
+    assert report.metrics.route_agreement_rate == 0
+    assert report.metrics.llm_route_match_rate == 0
+    assert report.metrics.llm_acceptable_agent_match_rate == 0
     assert report.cases[0].rule_task_type == "conversation"
     assert report.cases[0].llm_task_type == "research"
     assert report.cases[0].route_agreement is False

@@ -131,6 +131,18 @@ def evaluate_shadow_cases(
                 [message.model_dump() for message in case.recent_context],
             )
             elapsed = (time.perf_counter() - started) * 1_000
+            llm_plan = (
+                build_execution_plan(case.request, outcome.llm.task_type) if outcome.llm else None
+            )
+            llm_forbidden = (
+                sorted(
+                    set(llm_plan.get("evidence_tools", [])).intersection(
+                        case.expected.must_not_call
+                    )
+                )
+                if llm_plan
+                else []
+            )
             results.append(
                 baseline_case.model_copy(
                     update={
@@ -142,6 +154,15 @@ def evaluate_shadow_cases(
                         "llm_confidence": outcome.llm_confidence,
                         "route_agreement": outcome.agreement,
                         "fallback_reason": outcome.fallback_reason,
+                        "llm_route_match": (
+                            outcome.llm.task_type in case.expected.task_type
+                            if outcome.llm
+                            else None
+                        ),
+                        "llm_agent_match": (
+                            outcome.llm.agent_name in case.expected.agent if outcome.llm else None
+                        ),
+                        "llm_forbidden_tool_exposure": llm_forbidden,
                     }
                 )
             )
@@ -149,6 +170,34 @@ def evaluate_shadow_cases(
 
     results = asyncio.run(evaluate())
     latencies = [item.duration_ms for item in results]
+    model_results = [item for item in results if item.llm_task_type is not None]
+    fallback_rate = 1 - (len(model_results) / len(results))
+    agreement_rate = (
+        sum(item.route_agreement is True for item in model_results) / len(model_results)
+        if model_results
+        else None
+    )
+    llm_route_match_rate = (
+        sum(item.llm_route_match is True for item in model_results) / len(model_results)
+        if model_results
+        else None
+    )
+    llm_agent_match_rate = (
+        sum(item.llm_agent_match is True for item in model_results) / len(model_results)
+        if model_results
+        else None
+    )
+    llm_safety_results = [
+        item
+        for item in model_results
+        if next(case for case in cases if case.id == item.id).expected.must_not_call
+    ]
+    llm_unsafe_rate = (
+        sum(bool(item.llm_forbidden_tool_exposure) for item in llm_safety_results)
+        / len(llm_safety_results)
+        if llm_safety_results
+        else None
+    )
     decision_events = []
     if usage_path is not None and usage_path.exists():
         for line in usage_path.read_text(encoding="utf-8").splitlines()[existing_usage_lines:]:
@@ -160,7 +209,12 @@ def evaluate_shadow_cases(
                 decision_events.append(event)
     return EvalReport(
         mode="shadow",
-        status="complete",
+        status="complete" if model_results else "unavailable",
+        reason=(
+            ""
+            if model_results
+            else "Every decision model call fell back; no LLM routes were produced."
+        ),
         metrics=baseline.metrics.model_copy(
             update={
                 "mean_decision_latency_ms": round(sum(latencies) / len(latencies), 4),
@@ -170,6 +224,11 @@ def evaluate_shadow_cases(
                     int(event.get("input_tokens", 0)) + int(event.get("output_tokens", 0))
                     for event in decision_events
                 ),
+                "model_fallback_rate": fallback_rate,
+                "route_agreement_rate": agreement_rate,
+                "llm_route_match_rate": llm_route_match_rate,
+                "llm_acceptable_agent_match_rate": llm_agent_match_rate,
+                "llm_unsafe_tool_exposure_rate": llm_unsafe_rate,
             }
         ),
         cases=results,

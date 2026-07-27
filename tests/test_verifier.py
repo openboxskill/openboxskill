@@ -34,7 +34,7 @@ class Model:
     def __init__(self, verdict) -> None:
         self.runnable = Runnable(verdict)
 
-    def with_structured_output(self, _schema, *, include_raw=False):
+    def with_structured_output(self, _schema, *, include_raw=False, **_kwargs):
         assert include_raw is True
         return self.runnable
 

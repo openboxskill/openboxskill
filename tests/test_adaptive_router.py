@@ -30,7 +30,7 @@ class FakeDecisionModel:
     def __init__(self, decision: LLMRouteDecision) -> None:
         self.runnable = FakeRunnable(decision)
 
-    def with_structured_output(self, schema, *, include_raw=False):
+    def with_structured_output(self, schema, *, include_raw=False, **_kwargs):
         assert schema is LLMRouteDecision
         assert include_raw is True
         return self.runnable

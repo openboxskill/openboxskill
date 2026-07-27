@@ -43,8 +43,8 @@ class FakeModel:
         self.runnable = runnable
         self.schemas = []
 
-    def with_structured_output(self, schema, *, include_raw=False):
-        self.schemas.append((schema, include_raw))
+    def with_structured_output(self, schema, *, include_raw=False, **kwargs):
+        self.schemas.append((schema, include_raw, kwargs))
         return self.runnable
 
 
@@ -83,7 +83,7 @@ def test_structured_success_records_tokens_without_prompts(tmp_path):
     )
 
     assert result == Decision(label="research", confidence=0.9)
-    assert model.schemas == [(Decision, True)]
+    assert model.schemas == [(Decision, True, {"method": "function_calling"})]
     assert runnable.calls == 1
     event = _usage_events(path)[0]
     assert event["success"] is True
@@ -212,6 +212,7 @@ def test_qwen_decision_model_disables_thinking(monkeypatch):
     )
 
     assert model is not None
+    assert captured["model"] == "qwen3.6-flash"
     assert captured["extra_body"] == {"enable_thinking": False}
 
 

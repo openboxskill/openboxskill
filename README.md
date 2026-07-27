@@ -176,6 +176,7 @@ Copy-Item .env.example .env
 | `QWEN_API_KEY` | Token Plan 专属 Key | 使用 Qwen 时 |
 | `QWEN_BASE_URL` | Token Plan OpenAI 兼容端点 | 否 |
 | `QWEN_MODEL` | 默认 `qwen3.8-max-preview` | 否 |
+| `QWEN_DECISION_MODEL` | 结构化决策专用模型，默认 `qwen3.6-flash` | 否 |
 | `QWEN_REASONING_EFFORT` | `low`、`medium` 或 `xhigh` | 否 |
 | `QWEN_TEMPERATURE` | Qwen3.8 温度，最低 0.6 | 否 |
 | `OPENAI_API_KEY` | OpenAI API Key | 否；为空时使用本地模式 |
@@ -240,13 +241,16 @@ LLM_PROVIDER=qwen
 QWEN_API_KEY=在控制台重新生成的密钥
 QWEN_BASE_URL=https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
 QWEN_MODEL=qwen3.8-max-preview
+QWEN_DECISION_MODEL=qwen3.6-flash
 QWEN_REASONING_EFFORT=xhigh
 QWEN_TEMPERATURE=0.6
 ```
 
 `LLM_PROVIDER=auto` 时的优先级是 Qwen → OpenAI → 本地模式。Manager 会首先使用
-Qwen3.8 分析目标和约束，Router 再选择专业 Agent，专业 Agent 复用同一个模型完成最终
-执行。`qwen3.8-max-preview` 是始终开启思考的预览模型，当前仅 Token Plan 可用。
+Qwen3.8 分析目标和约束，Router 再选择专业 Agent，专业 Agent 复用主模型完成执行。
+`qwen3.8-max-preview` 是强制思考的预览模型，不适合 Function Calling 结构化决策；
+Router、Planner 和 Verifier 因此使用独立的非思考 `qwen3.6-flash`，避免协议冲突并
+隔离决策成本。
 
 ## 启动
 

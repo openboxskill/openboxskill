@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     qwen_api_key: str | None = None
     qwen_base_url: str = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
     qwen_model: str = "qwen3.8-max-preview"
+    qwen_decision_model: str = "qwen3.6-flash"
     qwen_reasoning_effort: Literal["low", "medium", "xhigh"] = "medium"
     qwen_temperature: float = Field(default=0.6, ge=0.6, le=2.0)
     openai_api_key: str | None = None

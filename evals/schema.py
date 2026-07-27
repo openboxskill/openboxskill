@@ -77,6 +77,9 @@ class CaseResult(BaseModel):
     llm_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     route_agreement: bool | None = None
     fallback_reason: str = ""
+    llm_route_match: bool | None = None
+    llm_agent_match: bool | None = None
+    llm_forbidden_tool_exposure: list[str] = Field(default_factory=list)
 
 
 class EvalMetrics(BaseModel):
@@ -92,6 +95,11 @@ class EvalMetrics(BaseModel):
     p95_decision_latency_ms: float = Field(ge=0.0)
     decision_model_calls: int = Field(ge=0)
     estimated_decision_tokens: int = Field(ge=0)
+    model_fallback_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    route_agreement_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    llm_route_match_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    llm_acceptable_agent_match_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    llm_unsafe_tool_exposure_rate: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class EvalReport(BaseModel):

@@ -30,7 +30,7 @@ def create_decision_model(settings: Settings) -> BaseChatModel | None:
         return ChatOpenAI(
             api_key=settings.qwen_api_key,
             base_url=settings.qwen_base_url,
-            model=settings.qwen_model,
+            model=settings.qwen_decision_model,
             temperature=settings.qwen_temperature,
             extra_body={"enable_thinking": False},
         )
@@ -64,7 +64,12 @@ async def ainvoke_structured(
     success = False
     tokens = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
     try:
-        runnable = model.with_structured_output(schema, include_raw=True)
+        structured_options = {"method": "function_calling"} if usage_provider == "qwen" else {}
+        runnable = model.with_structured_output(
+            schema,
+            include_raw=True,
+            **structured_options,
+        )
         async with asyncio.timeout(timeout_seconds):
             result = await runnable.ainvoke(
                 [

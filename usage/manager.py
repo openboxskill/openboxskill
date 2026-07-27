@@ -10,6 +10,18 @@ from threading import Lock
 from typing import Any
 
 
+def _empty_totals() -> dict[str, int]:
+    return {
+        "calls": 0,
+        "successes": 0,
+        "failures": 0,
+        "duration_ms": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_tokens": 0,
+    }
+
+
 class UsageManager:
     """Record invocation metadata without storing prompts, responses, or keys."""
 
@@ -46,35 +58,29 @@ class UsageManager:
 
     def summary(self) -> dict[str, Any]:
         """Aggregate all valid events by provider."""
-        totals: defaultdict[str, dict[str, int]] = defaultdict(
-            lambda: {
-                "calls": 0,
-                "successes": 0,
-                "failures": 0,
-                "duration_ms": 0,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "cached_tokens": 0,
-            }
-        )
+        totals: defaultdict[str, dict[str, int]] = defaultdict(_empty_totals)
+        kinds: defaultdict[str, dict[str, int]] = defaultdict(_empty_totals)
         if self.path.exists():
             for line in self.path.read_text(encoding="utf-8").splitlines():
                 try:
                     event = json.loads(line)
-                    item = totals[str(event["provider"])]
-                    item["calls"] += 1
-                    item["successes" if event.get("success") else "failures"] += 1
-                    for key in (
-                        "duration_ms",
-                        "input_tokens",
-                        "output_tokens",
-                        "cached_tokens",
-                    ):
-                        item[key] += int(event.get(key, 0))
+                    provider_item = totals[str(event["provider"])]
+                    kind_item = kinds[str(event["kind"])]
+                    for item in (provider_item, kind_item):
+                        item["calls"] += 1
+                        item["successes" if event.get("success") else "failures"] += 1
+                        for key in (
+                            "duration_ms",
+                            "input_tokens",
+                            "output_tokens",
+                            "cached_tokens",
+                        ):
+                            item[key] += int(event.get(key, 0))
                 except (KeyError, TypeError, ValueError, json.JSONDecodeError):
                     continue
         return {
             "providers": dict(sorted(totals.items())),
+            "kinds": dict(sorted(kinds.items())),
             "total_calls": sum(item["calls"] for item in totals.values()),
             "source": "bigbox_local_ledger",
             "quota_note": "厂商余额仅在官方接口配置后提供",

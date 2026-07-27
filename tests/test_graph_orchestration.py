@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from config.settings import Settings
 from core import graph as graph_module
 from core.agent import BaseAgent
 from core.graph import build_graph
+from core.router import LLMRouteDecision
 
 
 def _result(self, request, task_type, *, denied=False):
@@ -202,5 +204,56 @@ def test_synthesis_failure_resumes_without_repeating_completed_subtasks(
         assert len(calls) == 2
         assert state["final_result"]["status"] == "success"
         assert state["subtask_index"] == 2
+    finally:
+        runtime.shutdown()
+
+
+def test_simple_online_request_adds_only_router_shadow_decision(
+    monkeypatch,
+    tmp_path,
+):
+    schemas = []
+
+    class Runnable:
+        async def ainvoke(self, _messages):
+            return {
+                "raw": SimpleNamespace(usage_metadata={"input_tokens": 2, "output_tokens": 1}),
+                "parsed": LLMRouteDecision(
+                    task_type="conversation",
+                    confidence=0.9,
+                    reason="普通对话",
+                ),
+                "parsing_error": None,
+            }
+
+    class DecisionModel:
+        def with_structured_output(self, schema, *, include_raw=False, **_kwargs):
+            schemas.append(schema)
+            assert include_raw is True
+            return Runnable()
+
+    monkeypatch.setattr(graph_module, "create_chat_model", lambda _settings: None)
+    monkeypatch.setattr(
+        graph_module,
+        "create_decision_model",
+        lambda _settings: DecisionModel(),
+    )
+    usage_path = tmp_path / "usage.jsonl"
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="qwen",
+            qwen_api_key="test-key",
+            bigbox_memory_dir=tmp_path / "data",
+            usage_log_path=usage_path,
+        )
+    )
+    try:
+        state = runtime.invoke("你好")
+        events = [json.loads(line) for line in usage_path.read_text(encoding="utf-8").splitlines()]
+
+        assert state["route_observation"]["configured_mode"] == "shadow"
+        assert [event["kind"] for event in events] == ["router_decision"]
+        assert schemas == [LLMRouteDecision]
     finally:
         runtime.shutdown()

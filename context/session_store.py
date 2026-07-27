@@ -31,6 +31,10 @@ class SessionStore:
 
     def load(self, thread_id: str) -> dict[str, Any]:
         """Load a thread or return a new empty session."""
+        with self._lock:
+            return self._load_unlocked(thread_id)
+
+    def _load_unlocked(self, thread_id: str) -> dict[str, Any]:
         path = self._path(thread_id)
         if not path.exists():
             return {
@@ -48,6 +52,15 @@ class SessionStore:
         state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Atomically persist messages and task state."""
+        with self._lock:
+            return self._save_unlocked(thread_id, messages, state)
+
+    def _save_unlocked(
+        self,
+        thread_id: str,
+        messages: list[dict[str, str]],
+        state: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         data = {
             "thread_id": thread_id,
             "messages": messages,
@@ -56,12 +69,11 @@ class SessionStore:
         }
         path = self._path(thread_id)
         temporary = path.with_suffix(".tmp")
-        with self._lock:
-            temporary.write_text(
-                json.dumps(data, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            temporary.replace(path)
+        temporary.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
         return data
 
     def merge_messages(
@@ -70,7 +82,15 @@ class SessionStore:
         incoming: list[dict[str, str]] | None = None,
     ) -> list[dict[str, str]]:
         """Merge persisted and client messages by stable message ID."""
-        saved = list(self.load(thread_id).get("messages", []))
+        with self._lock:
+            return self._merge_unlocked(thread_id, incoming)
+
+    def _merge_unlocked(
+        self,
+        thread_id: str,
+        incoming: list[dict[str, str]] | None,
+    ) -> list[dict[str, str]]:
+        saved = list(self._load_unlocked(thread_id).get("messages", []))
         known_ids = {item.get("id") for item in saved if item.get("id")}
         for item in incoming or []:
             message_id = item.get("id")
@@ -81,3 +101,22 @@ class SessionStore:
                 known_ids.add(message_id)
         return saved
 
+    def merge_and_save(
+        self,
+        thread_id: str,
+        incoming: list[dict[str, str]] | None,
+        state: dict[str, Any] | None = None,
+        *,
+        append: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically merge messages and persist one optional appended message."""
+        with self._lock:
+            messages = self._merge_unlocked(thread_id, incoming)
+            if append is not None:
+                message_id = append.get("id")
+                known_ids = {
+                    item.get("id") for item in messages if item.get("id")
+                }
+                if not message_id or message_id not in known_ids:
+                    messages.append(append)
+            return self._save_unlocked(thread_id, messages, state)

@@ -123,12 +123,13 @@ class ContextEngine:
         task_state: dict[str, Any],
     ) -> None:
         """Persist the completed user/assistant turn."""
-        messages = self.sessions.merge_messages(thread_id, incoming_messages)
-        messages.append(
-            {
+        self.sessions.merge_and_save(
+            thread_id,
+            incoming_messages,
+            task_state,
+            append={
                 "id": str(uuid4()),
                 "role": "assistant",
                 "content": assistant_content,
-            }
+            },
         )
-        self.sessions.save(thread_id, messages, task_state)

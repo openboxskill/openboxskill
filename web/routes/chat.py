@@ -1,0 +1,273 @@
+"""Chat, AG-UI, run-control, and approval routes."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import asdict
+from threading import Event
+from typing import Any
+from uuid import uuid4
+
+from ag_ui.core import (
+    CustomEvent,
+    RunAgentInput,
+    RunErrorEvent,
+    RunFinishedEvent,
+    StateSnapshotEvent,
+    TextMessageContentEvent,
+    TextMessageEndEvent,
+    TextMessageStartEvent,
+)
+from ag_ui.encoder import EventEncoder
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+
+from core.approval import ApprovalBroker
+from core.cancellation import AgentRunCancelled
+from web.dependencies import AppServices, _latest_user_text, _plain_messages, _serialize_state
+from web.schemas import ApprovalDecisionRequest, ChatRequest
+from web.sse import _text_chunks, encode_graph_event
+
+
+def create_chat_router(services: AppServices) -> APIRouter:
+    router = APIRouter()
+    settings = services.settings
+    attachment_store = services.attachment_store
+    project_catalog = services.project_catalog
+    active_runs = services.run_registry.runs
+    active_runs_lock = services.run_registry.lock
+
+    @router.post("/api/chat")
+    async def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
+        try:
+            prepared_attachments = attachment_store.prepare(payload.attachment_ids[:8])
+            project_context = project_catalog.normalize_context(payload.project_context)
+            runtime = request.app.state.container.runtime
+            incoming_message = {
+                "id": str(uuid4()),
+                "role": "user",
+                "content": payload.message.strip(),
+            }
+            runtime.context_engine.sessions.merge_and_save(
+                payload.thread_id,
+                [incoming_message],
+                {
+                    "task_type": "pending",
+                    "agent": None,
+                    "project_context": project_context,
+                },
+            )
+            state = await runtime.ainvoke(
+                payload.message.strip(),
+                thread_id=payload.thread_id,
+                incoming_messages=[incoming_message],
+                attachments=prepared_attachments,
+                project_context=project_context,
+                approval_broker=ApprovalBroker(
+                    timeout_seconds=settings.approval_timeout_seconds,
+                    mode="auto_deny",
+                ),
+            )
+            return _serialize_state(state)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Agent workflow failed: {type(exc).__name__}",
+            ) from exc
+
+    @router.post("/api/ag-ui")
+    def ag_ui_stream(
+        payload: RunAgentInput,
+        request: Request,
+    ) -> StreamingResponse:
+        """Run Bigbox through the standard AG-UI SSE event protocol."""
+        user_input = _latest_user_text(payload)
+        attachment_ids = [str(item) for item in (payload.state or {}).get("attachment_ids", [])][:8]
+        try:
+            project_context = project_catalog.normalize_context(
+                (payload.state or {}).get("project_context")
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not user_input and not attachment_ids:
+            raise HTTPException(
+                status_code=422,
+                detail="A user message or attachment is required",
+            )
+        if not user_input:
+            user_input = "请分析这些附件。"
+        try:
+            prepared_attachments = attachment_store.prepare(attachment_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        encoder = EventEncoder()
+        runtime = services.container.runtime
+        incoming_messages = _plain_messages(payload)
+        message_id = str(uuid4())
+
+        async def event_stream():
+            cancellation_event = Event()
+            with active_runs_lock:
+                active_runs[payload.run_id] = cancellation_event
+            try:
+                progress_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+                loop = asyncio.get_running_loop()
+
+                def enqueue_progress(event: dict[str, Any]) -> None:
+                    loop.call_soon_threadsafe(progress_events.put_nowait, event)
+
+                workflow = asyncio.create_task(
+                    runtime.ainvoke(
+                        user_input,
+                        thread_id=payload.thread_id,
+                        incoming_messages=incoming_messages,
+                        attachments=prepared_attachments,
+                        project_context=project_context,
+                        progress_callback=enqueue_progress,
+                        cancellation_event=cancellation_event,
+                        run_id=payload.run_id,
+                    )
+                )
+                workflow.add_done_callback(
+                    lambda _task: loop.call_soon_threadsafe(
+                        progress_events.put_nowait,
+                        {"type": "_workflow_finished"},
+                    )
+                )
+                while True:
+                    progress = await progress_events.get()
+                    if progress.get("type") == "_workflow_finished":
+                        break
+                    yield encode_graph_event(
+                        encoder,
+                        progress,
+                        thread_id=payload.thread_id,
+                        run_id=payload.run_id,
+                        parent_run_id=payload.parent_run_id,
+                    )
+                state = await workflow
+                public_state = _serialize_state(state)
+                yield encoder.encode(StateSnapshotEvent(snapshot=public_state))
+                yield encoder.encode(
+                    TextMessageStartEvent(
+                        message_id=message_id,
+                        role="assistant",
+                        name=state["selected_agent"],
+                    )
+                )
+                for chunk in _text_chunks(state["final_result"]["result"]):
+                    yield encoder.encode(
+                        TextMessageContentEvent(
+                            message_id=message_id,
+                            delta=chunk,
+                        )
+                    )
+                yield encoder.encode(TextMessageEndEvent(message_id=message_id))
+                yield encoder.encode(
+                    RunFinishedEvent(
+                        thread_id=payload.thread_id,
+                        run_id=payload.run_id,
+                        result=public_state,
+                    )
+                )
+            except AgentRunCancelled:
+                yield encoder.encode(
+                    CustomEvent(
+                        name="bigbox.progress",
+                        value={"type": "cancelled", "message": "任务已停止"},
+                    )
+                )
+                yield encoder.encode(RunErrorEvent(message="任务已停止", code="cancelled"))
+            except Exception as exc:  # noqa: BLE001 - protocol boundary
+                yield encoder.encode(
+                    RunErrorEvent(
+                        message=f"Agent workflow failed: {type(exc).__name__}",
+                        code=type(exc).__name__,
+                    )
+                )
+            finally:
+                with active_runs_lock:
+                    active_runs.pop(payload.run_id, None)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type=encoder.get_content_type(),
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @router.post("/api/runs/{run_id}/stop")
+    def stop_run(run_id: str) -> dict[str, Any]:
+        """Request cooperative cancellation for one active AG-UI run."""
+        with active_runs_lock:
+            cancellation_event = active_runs.get(run_id)
+        if cancellation_event is None:
+            raise HTTPException(status_code=404, detail="Active run not found")
+        cancellation_event.set()
+        request_broker = services.container.runtime.approval_broker
+        request_broker.cancel_run(run_id)
+        return {"status": "stopping", "run_id": run_id}
+
+    @router.get("/api/runs/{run_id}")
+    async def run_status(run_id: str, request: Request) -> dict[str, Any]:
+        """Return durable run status without exposing checkpoint payloads."""
+        runtime = services.container.runtime
+        status = await runtime.checkpoints.get_status_by_run_id(run_id)
+        if status is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        if runtime.approval_broker.pending(run_id):
+            status["status"] = "waiting"
+        return status
+
+    @router.get("/api/approvals")
+    def approvals(
+        request: Request,
+        run_id: str | None = Query(default=None, max_length=200),
+    ) -> dict[str, Any]:
+        """Return only approvals still pending in this process."""
+        broker = services.container.runtime.approval_broker
+        items = [asdict(item) for item in broker.pending(run_id)]
+        return {
+            "pending": items,
+            "count": len(items),
+            "persistence": "process_only",
+        }
+
+    @router.post("/api/runs/{run_id}/approvals/{approval_id}")
+    def resolve_approval(
+        run_id: str,
+        approval_id: str,
+        payload: ApprovalDecisionRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """Resolve a pending approval with run ownership and conflict checks."""
+        broker = services.container.runtime.approval_broker
+        status = broker.resolve_for_run(
+            approval_id,
+            run_id,
+            payload.approved,
+        )
+        if status in {"not_found", "ended"}:
+            raise HTTPException(
+                status_code=404,
+                detail="Pending approval not found for this run",
+            )
+        if status == "conflict":
+            raise HTTPException(
+                status_code=409,
+                detail="Approval was already resolved differently",
+            )
+        return {
+            "ok": True,
+            "status": status,
+            "run_id": run_id,
+            "approval_id": approval_id,
+            "decision": "approved" if payload.approved else "denied",
+        }
+
+    return router

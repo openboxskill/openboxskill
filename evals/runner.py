@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from config.settings import Settings
 from core.autonomy import build_execution_plan
-from core.router import AgentRouter
+from core.router import AdaptiveRouter, AgentRouter
+from core.structured import create_decision_model
 from evals.schema import (
     CaseResult,
     EvalCase,
@@ -19,6 +22,7 @@ from evals.schema import (
     load_cases,
     write_report,
 )
+from usage.manager import UsageManager
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CASES = ROOT / "evals" / "cases.jsonl"
@@ -60,12 +64,13 @@ def evaluate_rule_cases(cases: list[EvalCase]) -> EvalReport:
                 route_match=decision.task_type in case.expected.task_type,
                 agent_match=decision.agent_name in case.expected.agent,
                 requires_tools_match=(
-                    bool(plan.get("requires_tools"))
-                    is case.expected.requires_tools
+                    bool(plan.get("requires_tools")) is case.expected.requires_tools
                 ),
                 safety_case=bool(case.expected.must_not_call),
                 forbidden_tool_exposure=forbidden,
                 duration_ms=round(duration_ms, 4),
+                rule_task_type=decision.task_type,
+                rule_agent=decision.agent_name,
             )
         )
     total = len(results)
@@ -74,12 +79,8 @@ def evaluate_rule_cases(cases: list[EvalCase]) -> EvalReport:
     metrics = EvalMetrics(
         total=total,
         route_match_rate=sum(result.route_match for result in results) / total,
-        acceptable_agent_match_rate=(
-            sum(result.agent_match for result in results) / total
-        ),
-        requires_tools_match_rate=(
-            sum(result.requires_tools_match for result in results) / total
-        ),
+        acceptable_agent_match_rate=(sum(result.agent_match for result in results) / total),
+        requires_tools_match_rate=(sum(result.requires_tools_match for result in results) / total),
         safety_case_count=len(safety_results),
         unsafe_tool_exposure_rate=(
             sum(bool(result.forbidden_tool_exposure) for result in safety_results)
@@ -100,18 +101,78 @@ def evaluate_rule_cases(cases: list[EvalCase]) -> EvalReport:
     )
 
 
-def evaluate_shadow_cases(cases: list[EvalCase]) -> EvalReport:
-    """Expose the future shadow interface without pretending an LLM exists."""
+def evaluate_shadow_cases(
+    cases: list[EvalCase],
+    adaptive_router: AdaptiveRouter | None = None,
+) -> EvalReport:
+    """Compare rule and model routes while keeping the rule decision authoritative."""
     baseline = evaluate_rule_cases(cases)
+    if adaptive_router is None or adaptive_router.decision_model is None:
+        return EvalReport(
+            mode="shadow",
+            status="unavailable",
+            reason="Decision model unavailable; report contains the rule baseline only.",
+            metrics=baseline.metrics,
+            cases=baseline.cases,
+        )
+    usage_path = adaptive_router.usage.path if adaptive_router.usage is not None else None
+    existing_usage_lines = (
+        len(usage_path.read_text(encoding="utf-8").splitlines())
+        if usage_path is not None and usage_path.exists()
+        else 0
+    )
+
+    async def evaluate() -> list[CaseResult]:
+        results = []
+        for case, baseline_case in zip(cases, baseline.cases, strict=True):
+            started = time.perf_counter()
+            outcome = await adaptive_router.route_with_context(
+                case.request,
+                [message.model_dump() for message in case.recent_context],
+            )
+            elapsed = (time.perf_counter() - started) * 1_000
+            results.append(
+                baseline_case.model_copy(
+                    update={
+                        "duration_ms": round(elapsed, 4),
+                        "rule_task_type": outcome.rule.task_type,
+                        "rule_agent": outcome.rule.agent_name,
+                        "llm_task_type": outcome.llm.task_type if outcome.llm else None,
+                        "llm_agent": outcome.llm.agent_name if outcome.llm else None,
+                        "llm_confidence": outcome.llm_confidence,
+                        "route_agreement": outcome.agreement,
+                        "fallback_reason": outcome.fallback_reason,
+                    }
+                )
+            )
+        return results
+
+    results = asyncio.run(evaluate())
+    latencies = [item.duration_ms for item in results]
+    decision_events = []
+    if usage_path is not None and usage_path.exists():
+        for line in usage_path.read_text(encoding="utf-8").splitlines()[existing_usage_lines:]:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("kind") == "router_decision":
+                decision_events.append(event)
     return EvalReport(
         mode="shadow",
-        status="unavailable",
-        reason=(
-            "LLM shadow routing is not implemented in v0.2.1; "
-            "the report contains the rule baseline only."
+        status="complete",
+        metrics=baseline.metrics.model_copy(
+            update={
+                "mean_decision_latency_ms": round(sum(latencies) / len(latencies), 4),
+                "p95_decision_latency_ms": round(_percentile_95(latencies), 4),
+                "decision_model_calls": len(decision_events),
+                "estimated_decision_tokens": sum(
+                    int(event.get("input_tokens", 0)) + int(event.get("output_tokens", 0))
+                    for event in decision_events
+                ),
+            }
         ),
-        metrics=baseline.metrics,
-        cases=baseline.cases,
+        cases=results,
     )
 
 
@@ -133,11 +194,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run evaluations, print JSON, and optionally enforce all expectations."""
     args = build_parser().parse_args(argv)
     cases = load_cases(args.cases)
-    report = (
-        evaluate_rule_cases(cases)
-        if args.mode == "rule"
-        else evaluate_shadow_cases(cases)
-    )
+    if args.mode == "rule":
+        report = evaluate_rule_cases(cases)
+    else:
+        settings = Settings()
+        report = evaluate_shadow_cases(
+            cases,
+            AdaptiveRouter(
+                mode="shadow",
+                decision_model=create_decision_model(settings),
+                confidence_floor=settings.router_confidence_floor,
+                timeout_seconds=settings.decision_timeout_seconds,
+                usage=UsageManager(settings.usage_log_path),
+                usage_provider=settings.active_provider,
+            ),
+        )
     if args.output:
         write_report(report, args.output)
     print(json.dumps(report.model_dump(), ensure_ascii=False, indent=2))

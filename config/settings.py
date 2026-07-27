@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     checkpoint_enabled: bool = True
     checkpoint_retention_days: int = Field(default=14, ge=1, le=365)
     checkpoint_keep_runs_per_thread: int = Field(default=20, ge=1, le=500)
+    router_mode: Literal["rule", "shadow", "llm"] = "shadow"
+    router_confidence_floor: float = Field(default=0.60, ge=0.0, le=1.0)
+    decision_timeout_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
     sse_queue_max_events: int = Field(default=256, ge=16, le=10_000)
     run_cancel_timeout_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
     log_level: str = "INFO"

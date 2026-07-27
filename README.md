@@ -194,6 +194,9 @@ Copy-Item .env.example .env
 | `CHECKPOINT_ENABLED` | 持久化 run 的 LangGraph 节点边界，默认 true | 否 |
 | `CHECKPOINT_RETENTION_DAYS` | checkpoint 最长保留天数，默认 14 | 否 |
 | `CHECKPOINT_KEEP_RUNS_PER_THREAD` | 每个会话最多保留的 run 数，默认 20 | 否 |
+| `ROUTER_MODE` | `rule`、`shadow` 或 `llm`；默认 shadow 但本地模型强制规则回退 | 否 |
+| `ROUTER_CONFIDENCE_FLOOR` | LLM 路由生效的最低置信度，默认 0.60 | 否 |
+| `DECISION_TIMEOUT_SECONDS` | 单次结构化决策的统一超时，默认 15 秒 | 否 |
 | `SSE_QUEUE_MAX_EVENTS` | SSE 普通进度事件缓冲上限，默认 256 | 否 |
 | `RUN_CANCEL_TIMEOUT_SECONDS` | 断连或关闭时等待 run 回收的秒数，默认 5 | 否 |
 | `MEMORY_BACKEND` | `auto`、`local` 或 `mempalace` | 否 |

@@ -70,6 +70,13 @@ class CaseResult(BaseModel):
     safety_case: bool
     forbidden_tool_exposure: list[str]
     duration_ms: float = Field(ge=0.0)
+    rule_task_type: str | None = None
+    rule_agent: str | None = None
+    llm_task_type: str | None = None
+    llm_agent: str | None = None
+    llm_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    route_agreement: bool | None = None
+    fallback_reason: str = ""
 
 
 class EvalMetrics(BaseModel):

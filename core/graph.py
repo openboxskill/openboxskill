@@ -35,7 +35,8 @@ from core.observability import (
     reset_run_context,
 )
 from core.projects import ProjectCatalog
-from core.router import AgentRouter
+from core.router import AdaptiveRouter
+from core.structured import create_decision_model
 from memory.memory import MemoryManager
 from memory.mempalace import build_memory_manager
 from tools.defaults import build_agent_tools, build_workspace_tools
@@ -63,6 +64,7 @@ class AgentState(TypedDict, total=False):
     task_type: str
     selected_agent: str
     route_reason: str
+    route_observation: dict[str, Any]
     memory_context: list[dict[str, Any]]
     recent_context: list[dict[str, str]]
     thread_id: str
@@ -349,9 +351,17 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
     """Create and compile the v0.1 multi-Agent workflow."""
     settings = settings or get_settings()
     model = create_chat_model(settings)
+    decision_model = create_decision_model(settings)
     usage = UsageManager(settings.usage_log_path)
     provider = settings.active_provider
-    router = AgentRouter()
+    router = AdaptiveRouter(
+        mode=settings.router_mode,
+        decision_model=decision_model,
+        confidence_floor=settings.router_confidence_floor,
+        timeout_seconds=settings.decision_timeout_seconds,
+        usage=usage,
+        usage_provider=provider,
+    )
     agent_tools = build_agent_tools(settings)
     workspace_tools = build_workspace_tools(settings)
     permissions = CapabilityManager().snapshot()["permissions"]
@@ -414,10 +424,12 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         emitter = run_context.event_emitter if run_context else None
         if emitter:
             emitter.emit({"type": "node_started", "node": "router"})
-        decision = router.route_with_context(
+        outcome = await router.route_with_context(
             state["user_input"],
             state.get("recent_context"),
         )
+        decision = outcome.selected
+        observation = outcome.observation()
         if emitter:
             emitter.emit(
                 {
@@ -425,6 +437,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
                     "task_type": decision.task_type,
                     "agent": decision.agent_name,
                     "reason": decision.reason,
+                    "observation": observation,
                 }
             )
             emitter.emit({"type": "node_finished", "node": "router"})
@@ -432,6 +445,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             "task_type": decision.task_type,
             "selected_agent": decision.agent_name,
             "route_reason": decision.reason,
+            "route_observation": observation,
         }
 
     async def planner_node(state: AgentState) -> AgentState:

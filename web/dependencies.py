@@ -34,6 +34,7 @@ def _serialize_state(state: dict[str, Any]) -> dict[str, Any]:
             "task_type": state["task_type"],
             "selected_agent": state["selected_agent"],
             "reason": state["route_reason"],
+            "observation": state.get("route_observation", {}),
         },
         "memory_hits": len(state.get("memory_context", [])),
         "context_stats": state.get("context_stats", {}),

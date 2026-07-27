@@ -58,9 +58,7 @@ def test_graph_emits_route_decision_before_run_summary(tmp_path: Path):
     assert route_index < summary_index
     assert events[route_index]["agent"]
     assert events[route_index]["reason"]
-    assert [event["sequence"] for event in events] == list(
-        range(1, len(events) + 1)
-    )
+    assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
     assert all(event["schema_version"] == 1 for event in events)
     assert all(event["run_id"] for event in events)
     assert all(event["timestamp"] for event in events)
@@ -150,6 +148,7 @@ def test_runtime_failure_is_retried_and_returns_incomplete(monkeypatch, tmp_path
 
     model = FailingModel()
     monkeypatch.setattr(graph_module, "create_chat_model", lambda _settings: model)
+    monkeypatch.setattr(graph_module, "create_decision_model", lambda _settings: None)
     runtime = build_graph(
         Settings(
             _env_file=None,
@@ -343,6 +342,4 @@ def test_concurrent_runs_have_independent_event_sequences(tmp_path):
 
     for run_id, events in (("event-a", events_a), ("event-b", events_b)):
         assert {event["run_id"] for event in events} == {run_id}
-        assert [event["sequence"] for event in events] == list(
-            range(1, len(events) + 1)
-        )
+        assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))

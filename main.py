@@ -176,47 +176,53 @@ def main() -> None:
             timeout_seconds=settings.approval_timeout_seconds,
             mode="auto_deny",
         )
-        print(
-            json.dumps(
-                run_once(
-                    args.once,
-                    runtime,
-                    approval_broker=broker,
-                ),
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-        return
-
-    print("输入任务开始，输入 exit / quit / 退出 结束。")
-    approval_callback = cli_approval_callback(runtime.approval_broker)
-    while True:
-        try:
-            user_input = input("\nYou > ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\n再见。")
-            break
-        if not user_input:
-            continue
-        if user_input.casefold() in {"exit", "quit", "退出"}:
-            print("再见。")
-            break
         try:
             print(
                 json.dumps(
                     run_once(
-                        user_input,
+                        args.once,
                         runtime,
-                        progress_callback=approval_callback,
+                        approval_broker=broker,
                     ),
                     ensure_ascii=False,
                     indent=2,
                 )
             )
-        except Exception as exc:
-            logger.exception("Agent workflow failed")
-            print(f"系统执行失败：{exc}")
+        finally:
+            runtime.shutdown()
+        return
+
+    print("输入任务开始，输入 exit / quit / 退出 结束。")
+    approval_callback = cli_approval_callback(runtime.approval_broker)
+    try:
+        while True:
+            try:
+                user_input = input("\nYou > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\n再见。")
+                break
+            if not user_input:
+                continue
+            if user_input.casefold() in {"exit", "quit", "退出"}:
+                print("再见。")
+                break
+            try:
+                print(
+                    json.dumps(
+                        run_once(
+                            user_input,
+                            runtime,
+                            progress_callback=approval_callback,
+                        ),
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            except Exception as exc:
+                logger.exception("Agent workflow failed")
+                print(f"系统执行失败：{exc}")
+    finally:
+        runtime.shutdown()
 
 
 if __name__ == "__main__":

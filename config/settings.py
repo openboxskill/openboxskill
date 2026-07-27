@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     cursor_model: str | None = None
     approval_timeout_seconds: float = Field(default=120.0, ge=5.0, le=3600.0)
     approval_mode: Literal["gate", "auto_deny"] = "gate"
+    checkpoint_enabled: bool = True
+    checkpoint_retention_days: int = Field(default=14, ge=1, le=365)
+    checkpoint_keep_runs_per_thread: int = Field(default=20, ge=1, le=500)
     log_level: str = "INFO"
     web_host: str = "127.0.0.1"
     web_port: int = Field(default=8000, ge=1, le=65535)

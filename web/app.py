@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from queue import Queue
-from threading import Event, Lock, Thread
+from threading import Event, Lock
 from typing import Any
 from uuid import uuid4
 
@@ -180,29 +180,25 @@ class RuntimeContainer:
                 self._runtime = build_graph(self.settings)
             return self._runtime
 
-    def reset(self) -> None:
+    async def reset(self) -> None:
         """Discard the graph so the next request uses updated settings."""
         with self._lock:
-            if self._runtime is not None:
-                self._runtime.approval_broker.shutdown()
-                self._runtime.memory.shutdown(
-                    self.settings.mempalace_shutdown_timeout_seconds
-                )
+            runtime = self._runtime
             self._runtime = None
+        if runtime is not None:
+            await runtime.ashutdown()
 
-    def start(self) -> None:
+    async def start(self) -> None:
         """Build the runtime and recover durable background work."""
-        self.runtime.memory.start()
+        await self.runtime.astart()
 
-    def shutdown(self) -> bool:
+    async def shutdown(self) -> bool:
         """Bound shutdown by the configured memory-worker grace period."""
         with self._lock:
             if self._runtime is None:
                 return True
-            self._runtime.approval_broker.shutdown()
-            return self._runtime.memory.shutdown(
-                self.settings.mempalace_shutdown_timeout_seconds
-            )
+            runtime = self._runtime
+        return await runtime.ashutdown()
 
 
 def _serialize_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -279,11 +275,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.container = container
-        container.start()
+        await container.start()
         try:
             yield
         finally:
-            container.shutdown()
+            await container.shutdown()
 
     app = FastAPI(
         title="Bigbox AI Console",
@@ -353,7 +349,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.put("/api/capabilities/permissions")
-    def update_permissions(
+    async def update_permissions(
         payload: PermissionConfigRequest,
         request: Request,
     ) -> dict[str, Any]:
@@ -361,7 +357,7 @@ def create_app(
             result = capability_manager.update_permissions(payload.model_dump())
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        request.app.state.container.reset()
+        await request.app.state.container.reset()
         return result
 
     @app.put("/api/capabilities/skills/{skill_id}")
@@ -564,7 +560,7 @@ def create_app(
         }
 
     @app.put("/api/model-config")
-    def update_model_config(
+    async def update_model_config(
         payload: ModelConfigRequest,
         request: Request,
     ) -> dict[str, Any]:
@@ -616,7 +612,7 @@ def create_app(
         env_path.touch(exist_ok=True)
         for key, value in env_values.items():
             set_key(str(env_path), key, value, quote_mode="never")
-        request.app.state.container.reset()
+        await request.app.state.container.reset()
         return {
             "status": "saved",
             "active_provider": settings.active_provider,
@@ -662,7 +658,7 @@ def create_app(
         }
 
     @app.put("/api/integration-config")
-    def update_integration_config(
+    async def update_integration_config(
         payload: IntegrationConfigRequest,
         request: Request,
     ) -> dict[str, Any]:
@@ -723,11 +719,11 @@ def create_app(
         for key, value in secret_values.items():
             if value:
                 set_key(str(env_path), key, value, quote_mode="never")
-        request.app.state.container.reset()
+        await request.app.state.container.reset()
         return {"status": "saved", "secrets_updated": [key for key, value in secret_values.items() if value]}
 
     @app.post("/api/chat")
-    def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
+    async def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
         try:
             prepared_attachments = attachment_store.prepare(payload.attachment_ids[:8])
             project_context = project_catalog.normalize_context(payload.project_context)
@@ -750,7 +746,7 @@ def create_app(
                     "project_context": project_context,
                 },
             )
-            state = runtime.invoke(
+            state = await runtime.ainvoke(
                 payload.message.strip(),
                 thread_id=payload.thread_id,
                 incoming_messages=[incoming_message],
@@ -885,39 +881,37 @@ def create_app(
         incoming_messages = _plain_messages(payload)
         message_id = str(uuid4())
 
-        def event_stream():
+        async def event_stream():
             cancellation_event = Event()
             with active_runs_lock:
                 active_runs[payload.run_id] = cancellation_event
             try:
-                progress_events: Queue[dict[str, Any]] = Queue()
-                result_box: dict[str, Any] = {}
+                progress_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+                loop = asyncio.get_running_loop()
 
-                def run_workflow() -> None:
-                    try:
-                        result_box["state"] = runtime.invoke(
-                            user_input,
-                            thread_id=payload.thread_id,
-                            incoming_messages=incoming_messages,
-                            attachments=prepared_attachments,
-                            project_context=project_context,
-                            progress_callback=progress_events.put,
-                            cancellation_event=cancellation_event,
-                            run_id=payload.run_id,
-                        )
-                    except Exception as exc:  # noqa: BLE001 - worker boundary
-                        result_box["error"] = exc
-                    finally:
-                        progress_events.put({"type": "_workflow_finished"})
+                def enqueue_progress(event: dict[str, Any]) -> None:
+                    loop.call_soon_threadsafe(progress_events.put_nowait, event)
 
-                worker = Thread(
-                    target=run_workflow,
-                    name=f"bigbox-run-{payload.run_id}",
-                    daemon=True,
+                workflow = asyncio.create_task(
+                    runtime.ainvoke(
+                        user_input,
+                        thread_id=payload.thread_id,
+                        incoming_messages=incoming_messages,
+                        attachments=prepared_attachments,
+                        project_context=project_context,
+                        progress_callback=enqueue_progress,
+                        cancellation_event=cancellation_event,
+                        run_id=payload.run_id,
+                    )
                 )
-                worker.start()
+                workflow.add_done_callback(
+                    lambda _task: loop.call_soon_threadsafe(
+                        progress_events.put_nowait,
+                        {"type": "_workflow_finished"},
+                    )
+                )
                 while True:
-                    progress = progress_events.get()
+                    progress = await progress_events.get()
                     if progress.get("type") == "_workflow_finished":
                         break
                     event_type = progress.get("type")
@@ -974,10 +968,7 @@ def create_app(
                     yield encoder.encode(
                         CustomEvent(name=event_name, value=progress)
                     )
-                worker.join(timeout=1)
-                if "error" in result_box:
-                    raise result_box["error"]
-                state = result_box["state"]
+                state = await workflow
                 public_state = _serialize_state(state)
                 yield encoder.encode(StateSnapshotEvent(snapshot=public_state))
                 yield encoder.encode(
@@ -1043,6 +1034,17 @@ def create_app(
         request_broker = app.state.container.runtime.approval_broker
         request_broker.cancel_run(run_id)
         return {"status": "stopping", "run_id": run_id}
+
+    @app.get("/api/runs/{run_id}")
+    async def run_status(run_id: str, request: Request) -> dict[str, Any]:
+        """Return durable run status without exposing checkpoint payloads."""
+        runtime = request.app.state.container.runtime
+        status = await runtime.checkpoints.get_status_by_run_id(run_id)
+        if status is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        if runtime.approval_broker.pending(run_id):
+            status["status"] = "waiting"
+        return status
 
     @app.get("/api/approvals")
     def approvals(

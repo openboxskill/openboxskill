@@ -191,6 +191,9 @@ Copy-Item .env.example .env
 | `CURSOR_MODEL` | 可选 Cursor Cloud 模型 ID | 否 |
 | `APPROVAL_TIMEOUT_SECONDS` | 风险操作等待审批的秒数，默认 120 | 否 |
 | `APPROVAL_MODE` | `gate` 等待审批；`auto_deny` 立即拒绝风险操作 | 否 |
+| `CHECKPOINT_ENABLED` | 持久化 run 的 LangGraph 节点边界，默认 true | 否 |
+| `CHECKPOINT_RETENTION_DAYS` | checkpoint 最长保留天数，默认 14 | 否 |
+| `CHECKPOINT_KEEP_RUNS_PER_THREAD` | 每个会话最多保留的 run 数，默认 20 | 否 |
 | `MEMORY_BACKEND` | `auto`、`local` 或 `mempalace` | 否 |
 | `MEMPALACE_WING` | 个人记忆 wing，默认 `bigbox-personal` | 否 |
 | `MEMPALACE_PALACE_PATH` | 自定义 palace 路径 | 否 |
@@ -323,6 +326,14 @@ Key 原文发回浏览器；Key 输入框留空会保留现有值。保存后 La
 - Web 与交互 CLI 可批准或拒绝；拒绝、超时、取消及无 Broker 都按不执行处理。
 - 审批只存在于当前进程内。应用崩溃或重启后，待审批任务不会恢复或继续执行。
 - `WEB_AUTH_ENABLED=false` 仅用于受信任的兼容环境，不建议日常关闭。
+
+### Run checkpoint 与恢复
+
+启用 `CHECKPOINT_ENABLED` 后，节点边界写入
+`BIGBOX_MEMORY_DIR/checkpoints.sqlite`。失败的 run 可使用原 `run_id` 从最近节点边界继续；
+已完成的同 ID 请求直接返回持久 state，不会重复执行。`GET /api/runs/{run_id}` 可查询
+`running`、`waiting`、`failed`、`recoverable` 或 `complete` 状态。它不恢复进行中的网络
+请求、外部子进程或待审批操作；这些边界仍按失败关闭处理。
 
 ## Memory API
 

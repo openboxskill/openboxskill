@@ -217,10 +217,12 @@ def test_async_runs_isolate_runtime_context(monkeypatch, tmp_path):
     )
 
     async def run_both():
-        return await asyncio.gather(
+        states = await asyncio.gather(
             runtime.ainvoke("请求A", thread_id="thread-a", run_id="run-a"),
             runtime.ainvoke("请求B", thread_id="thread-b", run_id="run-b"),
         )
+        await runtime.ashutdown()
+        return states
 
     states = asyncio.run(run_both())
 
@@ -244,7 +246,7 @@ def test_async_run_state_is_fresh_and_cancellation_does_not_cross_runs(tmp_path)
     cancelled.set()
 
     async def run_both():
-        return await asyncio.gather(
+        results = await asyncio.gather(
             runtime.ainvoke(
                 "停止这个任务",
                 thread_id="same-thread",
@@ -258,6 +260,8 @@ def test_async_run_state_is_fresh_and_cancellation_does_not_cross_runs(tmp_path)
             ),
             return_exceptions=True,
         )
+        await runtime.ashutdown()
+        return results
 
     cancelled_result, healthy_state = asyncio.run(run_both())
 
@@ -333,6 +337,7 @@ def test_concurrent_runs_have_independent_event_sequences(tmp_path):
                 progress_callback=events_b.append,
             ),
         )
+        await runtime.ashutdown()
 
     asyncio.run(run_both())
 

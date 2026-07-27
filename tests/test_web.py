@@ -353,6 +353,7 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
     with make_client(tmp_path) as client:
         response = client.post("/api/ag-ui", json=payload)
         session = client.get("/api/sessions/thread-1")
+        run_status = client.get("/api/runs/run-1")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -385,6 +386,9 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
     assert plan == final_state["autonomy"]["plan"]
 
     assert session.status_code == 200
+    assert run_status.json()["status"] == "complete"
+    assert run_status.json()["checkpoint_thread_id"] == "thread-1:run-1"
+    assert run_status.json()["last_node"] == "finalize"
     assert [item["role"] for item in session.json()["messages"]] == [
         "user",
         "assistant",
@@ -395,9 +399,9 @@ def test_ag_ui_maps_approval_events_to_named_custom_events(
     monkeypatch,
     tmp_path,
 ):
-    original_invoke = AgentGraph.invoke
+    original_ainvoke = AgentGraph.ainvoke
 
-    def invoke_with_approval_events(
+    async def invoke_with_approval_events(
         self,
         *args,
         progress_callback=None,
@@ -422,7 +426,7 @@ def test_ag_ui_maps_approval_events_to_named_custom_events(
                 "decision": "approved",
             }
         )
-        return original_invoke(
+        return await original_ainvoke(
             self,
             *args,
             progress_callback=progress_callback,
@@ -430,7 +434,7 @@ def test_ag_ui_maps_approval_events_to_named_custom_events(
             **kwargs,
         )
 
-    monkeypatch.setattr(AgentGraph, "invoke", invoke_with_approval_events)
+    monkeypatch.setattr(AgentGraph, "ainvoke", invoke_with_approval_events)
     payload = {
         "threadId": "thread-approval",
         "runId": "run-approval",

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
-from threading import Event
+from dataclasses import dataclass, field
+from threading import Event, Lock, Thread
 from typing import Any, TypedDict
 from uuid import uuid4
 
@@ -26,6 +26,7 @@ from core.cancellation import (
     raise_if_cancelled,
     reset_cancellation,
 )
+from core.checkpoints import CheckpointRuntime
 from core.observability import (
     RunContext,
     RunEventEmitter,
@@ -80,12 +81,67 @@ class AgentState(TypedDict, total=False):
 class AgentGraph:
     """Runnable Agent workflow plus its configured collaborators."""
 
-    graph: CompiledStateGraph
+    graph: CompiledStateGraph | None
+    graph_builder: StateGraph
     memory: MemoryManager
     context_engine: ContextEngine
     capabilities: dict[str, list[str]]
     usage: UsageManager
     approval_broker: ApprovalBroker
+    checkpoints: CheckpointRuntime
+    checkpoint_retention_days: int
+    checkpoint_keep_runs_per_thread: int
+    memory_shutdown_timeout_seconds: float
+    checkpoint_maintenance_done: bool = False
+    _sync_loop: asyncio.AbstractEventLoop | None = None
+    _sync_thread: Thread | None = None
+    _sync_lock: Lock = field(default_factory=Lock)
+
+    async def astart(self) -> None:
+        """Start durable collaborators and perform bounded maintenance once."""
+        self.memory.start()
+        saver = await self.checkpoints.start()
+        if self.graph is None:
+            self.graph = self.graph_builder.compile(checkpointer=saver)
+        if not self.checkpoint_maintenance_done:
+            await self.checkpoints.prune(
+                self.checkpoint_retention_days,
+                self.checkpoint_keep_runs_per_thread,
+            )
+            self.checkpoint_maintenance_done = True
+
+    async def ashutdown(self) -> bool:
+        """Close approval, memory, and checkpoint resources."""
+        self.approval_broker.shutdown()
+        memory_closed = await asyncio.to_thread(
+            self.memory.shutdown,
+            self.memory_shutdown_timeout_seconds,
+        )
+        await self.checkpoints.shutdown()
+        return memory_closed
+
+    def shutdown(self) -> bool:
+        """Synchronous resource shutdown for CLI and sync reset paths."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            with self._sync_lock:
+                loop = self._sync_loop
+                thread = self._sync_thread
+            if loop is None:
+                return asyncio.run(self.ashutdown())
+            result = asyncio.run_coroutine_threadsafe(
+                self.ashutdown(),
+                loop,
+            ).result()
+            loop.call_soon_threadsafe(loop.stop)
+            if thread is not None:
+                thread.join(timeout=5)
+            return result
+        raise RuntimeError(
+            "AgentGraph.shutdown() cannot run inside an event loop; "
+            "use 'await runtime.ashutdown()' instead."
+        )
 
     def invoke(
         self,
@@ -111,7 +167,19 @@ class AgentGraph:
                 "AgentGraph.invoke() cannot run inside an event loop; "
                 "use 'await runtime.ainvoke(...)' instead."
             )
-        return asyncio.run(
+        with self._sync_lock:
+            if self._sync_loop is None:
+                loop = asyncio.new_event_loop()
+                thread = Thread(
+                    target=loop.run_forever,
+                    name="bigbox-async-runtime",
+                    daemon=True,
+                )
+                thread.start()
+                self._sync_loop = loop
+                self._sync_thread = thread
+            loop = self._sync_loop
+        future = asyncio.run_coroutine_threadsafe(
             self.ainvoke(
                 user_input,
                 recent_context,
@@ -123,8 +191,10 @@ class AgentGraph:
                 project_context=project_context,
                 run_id=run_id,
                 approval_broker=approval_broker,
-            )
+            ),
+            loop,
         )
+        return future.result()
 
     async def ainvoke(
         self,
@@ -143,6 +213,22 @@ class AgentGraph:
         """Run one request asynchronously and persist its conversation record."""
         effective_run_id = run_id or uuid4().hex
         checkpoint_thread_id = f"{thread_id}:{effective_run_id}"
+        await self.astart()
+        prior_status = await self.checkpoints.get_status(checkpoint_thread_id)
+        config = {
+            "recursion_limit": 40,
+            "configurable": {"thread_id": checkpoint_thread_id},
+        }
+        if prior_status and prior_status["status"] == "complete":
+            assert self.graph is not None
+            snapshot = await self.graph.aget_state(config)
+            return snapshot.values
+        await self.checkpoints.record_run(
+            checkpoint_thread_id=checkpoint_thread_id,
+            conversation_thread_id=thread_id,
+            run_id=effective_run_id,
+            status="running",
+        )
         messages = incoming_messages or [
             *(recent_context or []),
             {"role": "user", "content": user_input},
@@ -167,8 +253,11 @@ class AgentGraph:
                 }
             )
             raise_if_cancelled()
-            state: AgentState = await self.graph.ainvoke(
-                {
+            assert self.graph is not None
+            initial_state: AgentState | None = (
+                None
+                if prior_status and prior_status["status"] == "recoverable"
+                else {
                     "user_input": user_input,
                     "recent_context": self.context_engine.recent_messages(
                         thread_id,
@@ -183,13 +272,25 @@ class AgentGraph:
                     "final_result": {},
                     "execution_plan": {},
                     "project_context": project_context or {},
-                },
-                config={
-                    "recursion_limit": 40,
-                    "configurable": {"thread_id": checkpoint_thread_id},
-                },
+                }
+            )
+            state: AgentState = await self.graph.ainvoke(
+                initial_state,
+                config=config,
             )
         except Exception as exc:
+            recoverable = await self.checkpoints.has_checkpoint(
+                checkpoint_thread_id
+            )
+            await self.checkpoints.record_run(
+                checkpoint_thread_id=checkpoint_thread_id,
+                conversation_thread_id=thread_id,
+                run_id=effective_run_id,
+                status="recoverable" if recoverable else "failed",
+                last_node=await self.checkpoints.latest_node(
+                    checkpoint_thread_id
+                ),
+            )
             emitter.emit(
                 {
                     "type": "run_failed",
@@ -220,6 +321,13 @@ class AgentGraph:
                 "route_reason": state["route_reason"],
                 "project_context": state.get("project_context", {}),
             },
+        )
+        await self.checkpoints.record_run(
+            checkpoint_thread_id=checkpoint_thread_id,
+            conversation_thread_id=thread_id,
+            run_id=effective_run_id,
+            status="complete",
+            last_node="finalize",
         )
         return state
 
@@ -273,6 +381,10 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         recent_message_limit=settings.context_recent_messages,
         long_term_limit=settings.context_long_term_limit,
         knowledge_limit=settings.context_knowledge_limit,
+    )
+    checkpoint_runtime = CheckpointRuntime(
+        settings.bigbox_memory_dir / "checkpoints.sqlite",
+        enabled=settings.checkpoint_enabled,
     )
 
     async def manager_node(state: AgentState) -> AgentState:
@@ -507,7 +619,8 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
     builder.add_edge("finalize", END)
 
     return AgentGraph(
-        graph=builder.compile(),
+        graph=None,
+        graph_builder=builder,
         memory=memory,
         context_engine=context_engine,
         capabilities={
@@ -530,4 +643,8 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             timeout_seconds=settings.approval_timeout_seconds,
             mode=settings.approval_mode,
         ),
+        checkpoints=checkpoint_runtime,
+        checkpoint_retention_days=settings.checkpoint_retention_days,
+        checkpoint_keep_runs_per_thread=settings.checkpoint_keep_runs_per_thread,
+        memory_shutdown_timeout_seconds=settings.mempalace_shutdown_timeout_seconds,
     )

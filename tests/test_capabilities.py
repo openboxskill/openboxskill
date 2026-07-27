@@ -85,4 +85,47 @@ def test_permission_policy_persists_authorized_roots(tmp_path: Path):
     )
 
     assert policy["roots"] == [str(allowed.resolve())]
+    assert policy["roots_source"] == "configured"
     assert manager.snapshot()["permissions"]["command_mode"] == "full"
+
+
+def test_fresh_permission_policy_only_authorizes_runtime_workspace(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manager = CapabilityManager(
+        tmp_path / "config.json",
+        skill_roots=[],
+        runtime_workspace=workspace,
+    )
+
+    policy = manager.snapshot()["permissions"]
+
+    assert policy["roots"] == [str(workspace.resolve())]
+    assert policy["roots_source"] == "default"
+
+
+def test_explicit_empty_permission_roots_are_not_replaced_by_defaults(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manager = CapabilityManager(
+        tmp_path / "config.json",
+        skill_roots=[],
+        runtime_workspace=workspace,
+    )
+
+    manager.update_permissions(
+        {
+            "roots": [],
+            "command_mode": "off",
+            "manager_access": False,
+        }
+    )
+    policy = manager.snapshot()["permissions"]
+
+    assert policy["roots"] == []
+    assert policy["roots_source"] == "configured"
+    assert policy["command_mode"] == "off"

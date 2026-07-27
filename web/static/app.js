@@ -1001,6 +1001,35 @@ function renderPermissions() {
   $("#permission-manager").checked = policy.manager_access !== false;
   $("#permission-command-mode").value = policy.command_mode || "controlled";
   $("#permission-roots").value = (policy.roots || []).join("\n");
+  const notice = $("#permission-safety-notice");
+  const message = notice.querySelector("p");
+  const reset = $("#permission-reset-safe");
+  const workspace = String(capabilityState.runtime_workspace || "");
+  const normalized = (value) =>
+    String(value).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const broadRoots = (policy.roots || []).filter((root) => {
+    const path = normalized(root);
+    return path.endsWith("/desktop") || path.endsWith("/documents");
+  });
+  const hasExtraRoots = (policy.roots || []).some(
+    (root) => normalized(root) !== normalized(workspace)
+  );
+  if (policy.roots_source === "default") {
+    notice.hidden = false;
+    notice.dataset.level = "safe";
+    message.textContent = "当前仅授权项目工作区。如需操作其他目录，请显式添加。";
+    reset.hidden = true;
+  } else if (broadRoots.length || hasExtraRoots) {
+    notice.hidden = false;
+    notice.dataset.level = "warning";
+    message.textContent = "当前保留了显式配置的额外目录权限，请确认这些范围仍然必要。";
+    reset.hidden = false;
+  } else {
+    notice.hidden = false;
+    notice.dataset.level = "safe";
+    message.textContent = "当前仅授权项目工作区。";
+    reset.hidden = true;
+  }
 }
 
 function addPermissionPreset(kind) {
@@ -1416,6 +1445,11 @@ elements.modelForm.addEventListener("submit", saveModelConfig);
 elements.integrationForm.addEventListener("submit", saveIntegrationConfig);
 elements.mcpForm.addEventListener("submit", saveMcpServer);
 elements.permissionForm.addEventListener("submit", savePermissions);
+$("#permission-reset-safe").addEventListener("click", () => {
+  $("#permission-roots").value = capabilityState.runtime_workspace || "";
+  $("#permission-command-mode").value = "controlled";
+  elements.permissionForm.requestSubmit();
+});
 $("#mcp-cancel").addEventListener("click", resetMcpForm);
 $("#mcp-transport").addEventListener("change", updateMcpFields);
 $("#skill-search").addEventListener("input", renderSkills);

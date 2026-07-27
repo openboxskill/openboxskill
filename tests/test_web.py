@@ -644,4 +644,20 @@ def test_permission_api_persists_authorized_directory(tmp_path):
 
     assert response.status_code == 200
     assert response.json()["command_mode"] == "full"
+    assert response.json()["roots_source"] == "configured"
     assert snapshot.json()["permissions"]["roots"] == [str(allowed.resolve())]
+
+
+def test_permission_ui_explains_safe_default_and_explicit_reset(tmp_path):
+    with make_client(tmp_path) as client:
+        snapshot = client.get("/api/capabilities")
+        script = client.get("/static/app.js")
+        page = client.get("/")
+
+    assert snapshot.json()["permissions"]["roots_source"] == "default"
+    assert snapshot.json()["permissions"]["roots"] == [
+        snapshot.json()["runtime_workspace"]
+    ]
+    assert "当前仅授权项目工作区" in script.text
+    assert "恢复安全默认值" in page.text
+    assert "permission-reset-safe" in script.text

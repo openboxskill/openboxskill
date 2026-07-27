@@ -198,6 +198,10 @@
             <button type="button" data-permission-preset="documents">＋ 文档</button>
             <button type="button" data-permission-preset="workspace">＋ 当前工作区</button>
           </div>
+          <div id="permission-safety-notice" class="permission-safety-notice" hidden>
+            <p></p>
+            <button id="permission-reset-safe" type="button">恢复安全默认值</button>
+          </div>
           <div class="danger-note"><strong>完整权限</strong><p>允许执行 Python、Node及其他本机程序。批量删除、覆盖、安装和外部发布仍应由用户明确确认。</p></div>
           <button class="save-model" type="submit">颁发仙府令牌</button>
           <p id="permission-feedback" class="model-feedback" aria-live="polite"></p>

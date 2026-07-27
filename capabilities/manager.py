@@ -194,11 +194,13 @@ class CapabilityManager:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return {"skills": {}, "mcp_servers": []}
-        return {
+        state = {
             "skills": dict(payload.get("skills", {})),
             "mcp_servers": list(payload.get("mcp_servers", [])),
-            "permissions": dict(payload.get("permissions", {})),
         }
+        if "permissions" in payload:
+            state["permissions"] = dict(payload.get("permissions") or {})
+        return state
 
     def _save(self, state: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -213,19 +215,20 @@ class CapabilityManager:
         os.replace(temporary, self.path)
 
     def _default_roots(self) -> list[str]:
-        candidates = [
-            self.runtime_workspace,
-            Path.home() / "Desktop",
-            Path.home() / "Documents",
-        ]
-        return [str(path.resolve()) for path in candidates if path.is_dir()]
+        return [str(self.runtime_workspace.resolve())]
 
     def _permission_policy(self, state: dict[str, Any]) -> dict[str, Any]:
+        is_configured = "permissions" in state
         configured = state.get("permissions") or {}
         return {
-            "roots": list(configured.get("roots") or self._default_roots()),
+            "roots": (
+                list(configured.get("roots") or [])
+                if is_configured
+                else self._default_roots()
+            ),
             "command_mode": configured.get("command_mode", "controlled"),
             "manager_access": bool(configured.get("manager_access", True)),
+            "roots_source": "configured" if is_configured else "default",
         }
 
     @staticmethod

@@ -121,7 +121,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
         name="delete_workspace_path",
         description=(
             "删除一个已授权目录中的明确文件或目录。目录递归删除必须传 recursive=true；"
-            "不能删除授权根目录、工作区根目录、密钥或运行时状态。完全自主任务可直接调用。"
+            "不能删除授权根目录、工作区根目录、密钥或运行时状态；该操作会触发用户审批。"
         ),
         risk=ToolRisk("destructive", "删除本地文件或目录", "always"),
     )

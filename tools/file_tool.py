@@ -10,7 +10,18 @@ class FileTool:
     """Read and write text files beneath explicitly authorized roots."""
 
     _PROTECTED_FRAGMENTS = ("credential", "secret", "api_key", "apikey")
-    _PROTECTED_DIRECTORIES = ("sessions", "mempalace_inbox")
+    _PROTECTED_NAMES = frozenset(
+        {
+            "checkpoints.sqlite",
+            "checkpoints.sqlite-shm",
+            "checkpoints.sqlite-wal",
+            "mempalace_inbox",
+            "mempalace_outbox",
+            "qdrant",
+            "sessions",
+            "tool_outputs",
+        }
+    )
 
     def __init__(
         self,
@@ -49,13 +60,19 @@ class FileTool:
 
     @classmethod
     def _is_protected(cls, parts: tuple[str, ...]) -> bool:
-        return any(
-            part == ".git"
-            or part.casefold().startswith(".env")
-            or any(fragment in part.casefold() for fragment in cls._PROTECTED_FRAGMENTS)
-            or part in cls._PROTECTED_DIRECTORIES
-            for part in parts
-        )
+        for part in parts:
+            folded = part.casefold()
+            if (
+                folded == ".git"
+                or folded.startswith(".env")
+                or folded in cls._PROTECTED_NAMES
+                or any(
+                    fragment in folded
+                    for fragment in cls._PROTECTED_FRAGMENTS
+                )
+            ):
+                return True
+        return False
 
     def read_text(self, relative_path: str) -> str:
         """Read a UTF-8 file inside the workspace."""
@@ -76,10 +93,11 @@ class FileTool:
         for path in root.rglob("*"):
             if not path.is_file():
                 continue
-            relative_parts = path.relative_to(root).parts
-            if self._is_protected(relative_parts):
+            try:
+                resolved = self._resolve(str(path))
+            except (PermissionError, ValueError):
                 continue
-            files.append(str(path))
+            files.append(str(resolved))
             if len(files) >= safe_limit:
                 files.append(
                     f"[结果已限制为 {safe_limit} 项，请指定更小目录继续查询]"

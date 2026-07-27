@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.tools import StructuredTool
 
 from agents.knowledge_agent import KnowledgeAgent
@@ -231,6 +232,50 @@ def test_file_tool_blocks_secrets_and_path_escape(tmp_path):
             pass
         else:
             raise AssertionError(f"{path} should be blocked")
+
+
+def test_file_tool_blocks_runtime_state_by_resolved_casefolded_path(tmp_path):
+    files = FileTool(tmp_path)
+    checkpoint = tmp_path / "CHECKPOINTS.SQLITE"
+    checkpoint.write_text("runtime", encoding="utf-8")
+    qdrant = tmp_path / "QDRANT"
+    qdrant.mkdir()
+    (qdrant / "index.json").write_text("runtime", encoding="utf-8")
+
+    for path in (checkpoint, qdrant / "index.json"):
+        try:
+            files.read_text(str(path))
+        except ValueError as exc:
+            assert "runtime state" in str(exc)
+        else:
+            raise AssertionError(f"{path} should be protected")
+
+    listed = files.list_files()
+    assert str(checkpoint) not in listed
+    assert str(qdrant / "index.json") not in listed
+
+
+def test_file_tool_resolves_symlinks_before_authorization(tmp_path):
+    workspace = tmp_path / "workspace"
+    outside = tmp_path / "outside"
+    workspace.mkdir()
+    outside.mkdir()
+    secret = outside / "note.txt"
+    secret.write_text("outside", encoding="utf-8")
+    alias = workspace / "alias.txt"
+    try:
+        alias.symlink_to(secret)
+    except OSError as exc:
+        pytest.skip(f"symlink creation unavailable: {exc}")
+
+    files = FileTool(workspace)
+
+    try:
+        files.read_text("alias.txt")
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("symlink escape should require directory permission")
 
 
 def test_project_command_allows_tests_but_blocks_arbitrary_python(tmp_path):

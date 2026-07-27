@@ -456,10 +456,14 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
     context_engine = ContextEngine(
         memory,
         SessionStore(settings.bigbox_memory_dir / "sessions"),
-        max_characters=settings.context_max_characters,
+        max_tokens=settings.context_max_tokens,
         recent_message_limit=settings.context_recent_messages,
         long_term_limit=settings.context_long_term_limit,
         knowledge_limit=settings.context_knowledge_limit,
+        recent_item_tokens=settings.context_recent_item_tokens,
+        memory_item_tokens=settings.context_memory_item_tokens,
+        knowledge_item_tokens=settings.context_knowledge_item_tokens,
+        tool_item_tokens=settings.context_tool_item_tokens,
     )
     checkpoint_runtime = CheckpointRuntime(
         settings.bigbox_memory_dir / "checkpoints.sqlite",

@@ -59,16 +59,18 @@ OpenAI 兼容协议接入 `ChatOpenAI`，工作流本身不直接依赖具体模
 
 每次 Agent 调用前，Context Engine 按优先级组装一个有界的 Context Bundle：
 
-1. 当前任务状态与路由
-2. 同一 AG-UI thread 的近期对话
-3. 用户画像
-4. MemPalace/Qdrant 长期语义记忆
-5. 本地知识库命中
-6. 当前任务的工具结果
+1. 身份、长期准则与用户画像
+2. 当前请求、项目和任务状态
+3. 不可覆盖的安全指令
+4. 同一 AG-UI thread 的近期对话
+5. 会话摘要
+6. MemPalace 长期语义记忆
+7. 精选知识
+8. 当前任务的工具历史
 
 会话保存在 `memory/data/sessions/<thread-id>.json`，因此刷新页面或重启桌面应用后仍能
-恢复。默认最大上下文为 24,000 字符；超过预算时优先保留任务状态和近期对话，低优先级
-层会截断。模型响应中的 `context_stats` 会记录实际使用量、各层命中数和是否发生截断。
+恢复。默认上下文预算为 8,000 个 `cl100k_base` 估算 token；超过预算时从工具历史等
+低优先级层开始丢弃。`context_stats` 会记录估算器、各层 token、被丢弃层和截断状态。
 
 ```mermaid
 flowchart LR
@@ -188,7 +190,11 @@ Copy-Item .env.example .env
 | `OPENAI_TEMPERATURE` | 模型温度 | 否 |
 | `BIGBOX_MEMORY_DIR` | 本地记忆目录 | 否 |
 | `USAGE_LOG_PATH` | 本地用量账本路径，默认 `logs/usage.jsonl` | 否 |
-| `CONTEXT_MAX_CHARACTERS` | 单次模型调用的上下文字符预算，默认 24000 | 否 |
+| `CONTEXT_MAX_TOKENS` | 单次模型调用的估算 token 预算，默认 8000 | 否 |
+| `CONTEXT_RECENT_ITEM_TOKENS` | 每条近期消息 token 上限，默认 400 | 否 |
+| `CONTEXT_MEMORY_ITEM_TOKENS` | 每条长期记忆 token 上限，默认 300 | 否 |
+| `CONTEXT_KNOWLEDGE_ITEM_TOKENS` | 每条知识命中 token 上限，默认 600 | 否 |
+| `CONTEXT_TOOL_ITEM_TOKENS` | 每条工具历史 token 上限，默认 800 | 否 |
 | `CONTEXT_RECENT_MESSAGES` | 每个 thread 保留的近期消息数，默认 12 | 否 |
 | `CONTEXT_LONG_TERM_LIMIT` | 长期语义记忆最大召回数，默认 5 | 否 |
 | `CONTEXT_KNOWLEDGE_LIMIT` | 本地知识文件最大命中数，默认 3 | 否 |
@@ -314,9 +320,9 @@ Web Console 默认通过 `POST /api/ag-ui` 使用
 - `bigbox.routing` 自定义路由事件
 
 原有 `POST /api/chat` JSON 接口继续保留，供 CLI、n8n 和旧客户端兼容使用。
-当前模型回复尚未提供 token delta；SSE 会把最终文本作为一个
-`TEXT_MESSAGE_CONTENT` 事件发送，不把固定字符切片伪装成模型流式输出。普通高频进度
-在队列满时按类型合并，审批、错误和结束事件不会丢弃。
+Final Response 节点通过模型原生 `astream` 发送多个 `TEXT_MESSAGE_CONTENT`；
+provider 不支持流式且尚未发送内容时降级为单块回复。普通高频进度在队列满时按类型
+合并，审批、最终回复、错误和结束事件不会丢弃。
 
 启动本地控制台：
 

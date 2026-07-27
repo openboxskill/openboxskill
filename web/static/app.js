@@ -692,7 +692,7 @@ async function runCommand(message) {
           finalState = event.snapshot;
           const contextUsed = finalState.context_stats?.used;
           $("#detail-memory").textContent = contextUsed
-            ? `${finalState.memory_hits} / ${contextUsed} chars`
+            ? `${finalState.memory_hits} / ${contextUsed} estimated tokens`
             : finalState.memory_hits;
         } else if (event.type === "TEXT_MESSAGE_START") {
           streamMessage.querySelector(".message-meta strong").textContent =

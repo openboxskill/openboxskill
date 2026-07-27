@@ -57,6 +57,7 @@ from core.verifier import AdaptiveVerifier
 from memory.memory import MemoryManager
 from memory.mempalace import build_memory_manager
 from tools.defaults import build_agent_tools, build_workspace_tools
+from tools.mcp_bridge import MCPBridge
 from usage.manager import UsageManager
 
 
@@ -123,6 +124,7 @@ class AgentGraph:
     tool_output_retention_days: int
     summarizer: SessionSummarizer
     memory_shutdown_timeout_seconds: float
+    mcp_bridge: MCPBridge | None = None
     summary_scheduler: Callable[[str], None] | None = None
     checkpoint_maintenance_done: bool = False
     tool_output_maintenance_done: bool = False
@@ -161,8 +163,13 @@ class AgentGraph:
             self.memory.shutdown,
             self.memory_shutdown_timeout_seconds,
         )
+        mcp_closed = (
+            await asyncio.to_thread(self.mcp_bridge.close)
+            if self.mcp_bridge is not None
+            else True
+        )
         await self.checkpoints.shutdown()
-        return memory_closed
+        return memory_closed and mcp_closed
 
     def shutdown(self) -> bool:
         """Synchronous resource shutdown for CLI and sync reset paths."""
@@ -404,9 +411,16 @@ class AgentGraph:
         return state
 
 
-def build_graph(settings: Settings | None = None) -> AgentGraph:
+def build_graph(
+    settings: Settings | None = None,
+    *,
+    capability_manager: CapabilityManager | None = None,
+) -> AgentGraph:
     """Create and compile the v0.1 multi-Agent workflow."""
     settings = settings or get_settings()
+    capability_manager = capability_manager or CapabilityManager(
+        runtime_workspace=settings.resolved_agent_workspace
+    )
     model = create_chat_model(settings)
     decision_model = create_decision_model(settings)
     usage = UsageManager(settings.usage_log_path)
@@ -424,12 +438,29 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         single_file_max_bytes=settings.tool_output_single_file_max_bytes,
         total_max_bytes=settings.tool_output_total_max_bytes,
     )
-    agent_tools = build_agent_tools(
-        settings,
-        tool_output_store=tool_output_store,
+    mcp_bridge = (
+        MCPBridge(
+            capability_manager.configured_mcp_servers(),
+            connect_timeout_seconds=settings.mcp_connect_timeout_seconds,
+            call_timeout_seconds=settings.mcp_call_timeout_seconds,
+            require_approval=settings.mcp_require_approval,
+        )
+        if settings.enable_mcp_tools
+        else None
     )
-    workspace_tools = build_workspace_tools(settings)
-    permissions = CapabilityManager().snapshot()["permissions"]
+    mcp_tools = mcp_bridge.start() if mcp_bridge is not None else []
+    agent_tools = [
+        *build_agent_tools(
+            settings,
+            tool_output_store=tool_output_store,
+        ),
+        *mcp_tools,
+    ]
+    workspace_tools = build_workspace_tools(
+        settings,
+        capability_manager=capability_manager,
+    )
+    permissions = capability_manager.snapshot()["permissions"]
     capabilities = {
         "manager_agent": [
             tool.name
@@ -1015,4 +1046,5 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         tool_output_retention_days=settings.tool_output_retention_days,
         summarizer=summarizer,
         memory_shutdown_timeout_seconds=settings.mempalace_shutdown_timeout_seconds,
+        mcp_bridge=mcp_bridge,
     )

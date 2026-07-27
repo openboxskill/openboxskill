@@ -112,10 +112,17 @@ def build_agent_tools(
     return registry.all()
 
 
-def build_workspace_tools(settings: Settings) -> list[BaseTool]:
+def build_workspace_tools(
+    settings: Settings,
+    *,
+    capability_manager: CapabilityManager | None = None,
+) -> list[BaseTool]:
     """Create file, command, and Codex tools reserved for Work Agent."""
     registry = ToolRegistry()
-    permissions = CapabilityManager().snapshot()["permissions"]
+    permissions = (
+        capability_manager
+        or CapabilityManager()
+    ).snapshot()["permissions"]
     workspace = settings.resolved_agent_workspace
     authorized_roots = [
         workspace,

@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     enable_kimi_tool: bool = True
     kimi_model: str | None = None
     enable_cursor_cloud_tool: bool = True
+    enable_mcp_tools: bool = True
+    mcp_connect_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+    mcp_call_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
+    mcp_require_approval: bool = True
     cursor_api_key: str | None = None
     cursor_base_url: str = "https://api.cursor.com"
     cursor_model: str | None = None

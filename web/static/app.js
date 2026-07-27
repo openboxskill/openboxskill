@@ -1197,6 +1197,8 @@ function mcpPayload() {
     args: $("#mcp-args").value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
     url: $("#mcp-url").value.trim() || null,
     environment: environmentPayload(),
+    read_only_tools: $("#mcp-read-only-tools").value.split(/\r?\n/)
+      .map((item) => item.trim()).filter(Boolean),
     enabled: $("#mcp-enabled").checked,
   };
 }
@@ -1211,6 +1213,7 @@ function editMcpServer(server) {
   $("#mcp-environment").value = "";
   $("#mcp-environment").placeholder = server.environment_keys?.length
     ? `已保存：${server.environment_keys.join("、")}；留空则保留` : "密钥仅保存在本机配置";
+  $("#mcp-read-only-tools").value = (server.read_only_tools || []).join("\n");
   $("#mcp-enabled").checked = server.enabled;
   $("#mcp-cancel").hidden = false;
   updateMcpFields();
@@ -1238,7 +1241,8 @@ function renderMcpServers() {
     card.querySelector(".mcp-copy p").textContent =
       server.transport === "stdio" ? `${server.command} ${(server.args || []).join(" ")}` : server.url;
     card.querySelector(".mcp-copy small").textContent =
-      `${server.transport.toUpperCase()}${server.environment_keys?.length ? ` · ${server.environment_keys.length} 个环境变量` : ""}`;
+      `${server.transport.toUpperCase()}${server.environment_keys?.length ? ` · ${server.environment_keys.length} 个环境变量` : ""}`
+      + `${server.external ? " · 外部数据连接" : ""}`;
     card.querySelector('[data-action="toggle"]').textContent = server.enabled ? "停用" : "启用";
     card.addEventListener("click", async (event) => {
       const action = event.target.closest("button")?.dataset.action;

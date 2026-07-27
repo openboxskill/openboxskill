@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -20,6 +21,25 @@ def echo(text: str) -> str:
 def add(a: int, b: int) -> int:
     """Add two integers."""
     return a + b
+
+
+@server.tool()
+def environment_present(name: str) -> bool:
+    """Report whether one environment key reached the server."""
+    return name in os.environ
+
+
+@server.tool()
+def fail(message: str) -> str:
+    """Return an MCP protocol tool error."""
+    raise ValueError(message)
+
+
+@server.tool()
+async def slow(delay_seconds: float) -> str:
+    """Sleep for timeout testing."""
+    await asyncio.sleep(delay_seconds)
+    return "finished"
 
 
 if __name__ == "__main__":

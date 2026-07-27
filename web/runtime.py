@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from threading import Event, Lock
 
+from capabilities.manager import CapabilityManager
 from config.settings import Settings
 from core.graph import AgentGraph, build_graph
 
@@ -80,9 +81,15 @@ class RunRegistry:
 class RuntimeContainer:
     """Lazily builds the graph so importing the web app has no side effects."""
 
-    def __init__(self, settings: Settings, run_registry: RunRegistry) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        run_registry: RunRegistry,
+        capability_manager: CapabilityManager | None = None,
+    ) -> None:
         self.settings = settings
         self.run_registry = run_registry
+        self.capability_manager = capability_manager
         self._runtime: AgentGraph | None = None
         self._lock = Lock()
         self._background_tasks: set[asyncio.Task[bool]] = set()
@@ -91,7 +98,14 @@ class RuntimeContainer:
     def runtime(self) -> AgentGraph:
         with self._lock:
             if self._runtime is None:
-                self._runtime = build_graph(self.settings)
+                self._runtime = (
+                    build_graph(self.settings)
+                    if self.capability_manager is None
+                    else build_graph(
+                        self.settings,
+                        capability_manager=self.capability_manager,
+                    )
+                )
                 self._runtime.summary_scheduler = self.schedule_summary
             return self._runtime
 

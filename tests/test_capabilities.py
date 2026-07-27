@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -52,16 +53,23 @@ def test_mcp_crud_masks_environment_and_creates_backup(tmp_path: Path):
     assert manager.snapshot()["mcp_servers"] == []
 
 
-def test_stdio_connection_check_uses_command_availability(tmp_path: Path):
+def test_stdio_connection_check_performs_real_mcp_handshake(tmp_path: Path):
     manager = CapabilityManager(tmp_path / "config.json", skill_roots=[])
+    server = Path(__file__).parent / "fixtures" / "mcp_stdio_server.py"
     created = manager.add_mcp_server(
-        {"name": "Python MCP", "transport": "stdio", "command": "python"}
+        {
+            "name": "Python MCP",
+            "transport": "stdio",
+            "command": sys.executable,
+            "args": [str(server)],
+        }
     )
 
     result = manager.test_mcp_server(created["id"])
 
     assert result["ok"] is True
     assert result["status"] == "灵脉畅通"
+    assert "发现 5 个工具" in result["message"]
 
 
 def test_rejects_invalid_mcp_config(tmp_path: Path):
@@ -69,6 +77,41 @@ def test_rejects_invalid_mcp_config(tmp_path: Path):
 
     with pytest.raises(ValueError):
         manager.add_mcp_server({"name": "Broken", "transport": "http", "url": ""})
+
+    with pytest.raises(ValueError, match="credentials"):
+        manager.add_mcp_server(
+            {
+                "name": "Secret URL",
+                "transport": "http",
+                "url": "https://user:secret@example.com/mcp",
+            }
+        )
+
+    with pytest.raises(ValueError, match="invalid key"):
+        manager.add_mcp_server(
+            {
+                "name": "Bad Env",
+                "transport": "stdio",
+                "command": sys.executable,
+                "environment": {"BAD-KEY": "secret"},
+            }
+        )
+
+
+def test_mcp_snapshot_marks_external_and_preserves_read_only_names(tmp_path):
+    manager = CapabilityManager(tmp_path / "config.json", skill_roots=[])
+
+    created = manager.add_mcp_server(
+        {
+            "name": "Remote",
+            "transport": "http",
+            "url": "https://example.com/mcp",
+            "read_only_tools": ["search"],
+        }
+    )
+
+    assert created["external"] is True
+    assert created["read_only_tools"] == ["search"]
 
 
 def test_permission_policy_persists_authorized_roots(tmp_path: Path):

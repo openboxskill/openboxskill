@@ -97,5 +97,5 @@ def test_mcp_v1_stdio_lifecycle_and_windows_process_recovery(tmp_path):
     )
 
     assert server_name == "Bigbox MCP SDK spike"
-    assert names == {"echo", "add"}
+    assert {"echo", "add"} <= names
     assert _wait_for_exit(pid), f"MCP stdio child process {pid} was not reaped"

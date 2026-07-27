@@ -51,6 +51,25 @@ mcp>=1.28,<2
 若切换到 v2，必须先更新此决策、改依赖为 `mcp>=2,<3`，并重做 stdio、HTTP、超时、
 shutdown 和 Windows 子进程回收测试。
 
+## 正式 bridge 落地
+
+`tools/mcp_bridge.py` 已按此 v1 契约实现：
+
+- 每个 server 由长期 owner task 持有 transport context，进入和退出发生在同一 task；
+- 一个 bridge 只持有一个后台 asyncio loop，调用复用既有 session；
+- server 连接失败相互隔离，调用异常采用有上限的指数退避重连；
+- reset/shutdown 发停止信号，由 owner task 关闭 session、transport 与 stdio process；
+- 所有工具默认 `approval="always"`，MCP annotation 不改变本地风险；
+- stdio executable 明确解析且不经过 shell，环境只合并 SDK 基础白名单与显式配置；
+- tool 名采用 `mcp__<server_slug>__<tool_slug>`，冲突使用稳定 hash；
+- 支持明确的 JSON Schema primitive/array 子集，其他 schema 退回 `payload` object；
+- `isError` 转为结构化失败，LangChain tool 边界抛出失败而不伪装成功；
+- 非 loopback HTTP/SSE server 在能力中心标为外部数据连接。
+
+Windows 实测证明不能从另一个 asyncio task 直接退出 AnyIO stdio context；因此 owner
+task 是生命周期正确性要求，不是实现偏好。测试覆盖真实 PID 回收和 RuntimeContainer
+reset。
+
 官方参考：
 
 - [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)

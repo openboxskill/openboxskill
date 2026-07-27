@@ -5,12 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from uuid import uuid4
 
 
@@ -61,6 +61,22 @@ class CapabilityManager:
                 "mcp_enabled": sum(item["enabled"] for item in servers),
             },
         }
+
+    def configured_mcp_servers(self) -> list[dict[str, Any]]:
+        """Return private server definitions for the runtime, including env."""
+        servers = []
+        for item in self._load().get("mcp_servers", []):
+            servers.append(
+                {
+                    **item,
+                    "args": list(item.get("args") or []),
+                    "environment": dict(item.get("environment") or {}),
+                    "read_only_tools": list(
+                        item.get("read_only_tools") or []
+                    ),
+                }
+            )
+        return servers
 
     def update_permissions(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Persist validated local file and command authorization."""
@@ -155,30 +171,28 @@ class CapabilityManager:
         state = self._load()
         server = state["mcp_servers"][self._server_index(state, server_id)]
         started = time.monotonic()
-        transport = server["transport"]
-        if transport == "stdio":
-            command = server.get("command", "")
-            executable = shutil.which(command) or (
-                command if command and Path(command).is_file() else None
+        from tools.mcp_bridge import MCPBridge
+
+        bridge = MCPBridge(
+            [server],
+            connect_timeout_seconds=5,
+            call_timeout_seconds=5,
+        )
+        ok = False
+        message = "MCP 连接失败：Unavailable"
+        try:
+            tools = bridge.start()
+            diagnostics = bridge.diagnostics()["servers"][0]
+            ok = diagnostics["status"] == "ready"
+            message = (
+                f"MCP initialize 成功，发现 {len(tools)} 个工具"
+                if ok
+                else f"MCP 连接失败：{diagnostics.get('error_type', 'Unavailable')}"
             )
-            ok = bool(executable)
-            message = "命令可用，可启动 stdio 法阵" if ok else "找不到 stdio 命令"
-        else:
-            try:
-                request = urllib.request.Request(
-                    server.get("url", ""),
-                    headers={"Accept": "text/event-stream, application/json"},
-                    method="GET",
-                )
-                with urllib.request.urlopen(request, timeout=5) as response:
-                    ok = response.status < 500
-                    message = f"HTTP {response.status}"
-            except urllib.error.HTTPError as exc:
-                ok = exc.code < 500
-                message = f"HTTP {exc.code}"
-            except (OSError, ValueError) as exc:
-                ok = False
-                message = f"{type(exc).__name__}: {exc}"
+        except Exception as exc:  # noqa: BLE001 - report only safe type
+            message = f"MCP 连接失败：{type(exc).__name__}"
+        finally:
+            bridge.close()
         return {
             "id": server_id,
             "ok": ok,
@@ -262,19 +276,52 @@ class CapabilityManager:
         url = str(payload.get("url") or "").strip()
         if transport == "stdio" and not command:
             raise ValueError("stdio MCP requires a command")
-        if transport != "stdio" and not url.startswith(("http://", "https://")):
+        if transport != "stdio" and not url.casefold().startswith(
+            ("http://", "https://")
+        ):
             raise ValueError("HTTP/SSE MCP requires an http(s) URL")
+        try:
+            parsed_url = urlparse(url) if url else None
+            url_has_credentials = bool(
+                parsed_url
+                and (parsed_url.username or parsed_url.password)
+            )
+            if parsed_url:
+                _ = parsed_url.hostname
+        except ValueError as exc:
+            raise ValueError("MCP URL is invalid") from exc
+        if url_has_credentials:
+            raise ValueError("MCP URL must not contain credentials")
+        environment = dict(payload.get("environment") or {})
+        invalid_environment_keys = [
+            str(key)
+            for key in environment
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(key))
+        ]
+        if invalid_environment_keys:
+            raise ValueError("MCP environment contains an invalid key")
+        if len(environment) > 100:
+            raise ValueError("MCP environment cannot exceed 100 entries")
+        if any(len(str(value)) > 16_000 for value in environment.values()):
+            raise ValueError("MCP environment value is too long")
         return {
             "name": name[:120],
             "transport": transport,
             "command": command,
-            "args": [str(item) for item in payload.get("args", [])][:30],
+            "args": [
+                str(item)[:2_000]
+                for item in payload.get("args", [])
+            ][:30],
             "url": url,
             "environment": {
                 str(key): str(value)
-                for key, value in dict(payload.get("environment") or {}).items()
-                if key
+                for key, value in environment.items()
             },
+            "read_only_tools": [
+                str(item).strip()
+                for item in payload.get("read_only_tools", [])
+                if str(item).strip()
+            ][:100],
             "enabled": bool(payload.get("enabled", True)),
         }
 
@@ -282,9 +329,38 @@ class CapabilityManager:
     def _public_server(server: dict[str, Any]) -> dict[str, Any]:
         return {
             key: server.get(key)
-            for key in ("id", "name", "transport", "command", "args", "url", "enabled")
+            for key in (
+                "id",
+                "name",
+                "transport",
+                "command",
+                "args",
+                "url",
+                "read_only_tools",
+                "enabled",
+            )
         } | {
             "environment_keys": sorted((server.get("environment") or {}).keys()),
+            "external": (
+                CapabilityManager._is_external_url(
+                    str(server.get("url") or "")
+                )
+                if server.get("transport") != "stdio"
+                else False
+            ),
+        }
+
+    @staticmethod
+    def _is_external_url(url: str) -> bool:
+        try:
+            hostname = urlparse(url).hostname or ""
+        except ValueError:
+            return False
+        return hostname.casefold() not in {
+            "",
+            "localhost",
+            "127.0.0.1",
+            "::1",
         }
 
     @staticmethod

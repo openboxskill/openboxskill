@@ -107,6 +107,7 @@ class MCPServerRequest(BaseModel):
     args: list[str] = Field(default_factory=list, max_length=30)
     url: str | None = Field(default=None, max_length=2000)
     environment: dict[str, str] | None = None
+    read_only_tools: list[str] = Field(default_factory=list, max_length=100)
     enabled: bool = True
 
 

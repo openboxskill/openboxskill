@@ -1,8 +1,10 @@
 import asyncio
 import base64
 import json
+import sys
 import threading
 import time
+from pathlib import Path
 
 from ag_ui.core import RunAgentInput
 from fastapi.testclient import TestClient
@@ -812,6 +814,7 @@ def test_integration_config_rejects_insecure_cursor_url(tmp_path):
 
 
 def test_capability_api_manages_skills_and_mcp(tmp_path):
+    server = Path(__file__).parent / "fixtures" / "mcp_stdio_server.py"
     with make_client(tmp_path) as client:
         snapshot = client.get("/api/capabilities")
         skill_id = snapshot.json()["skills"][0]["id"]
@@ -824,8 +827,8 @@ def test_capability_api_manages_skills_and_mcp(tmp_path):
             json={
                 "name": "Python MCP",
                 "transport": "stdio",
-                "command": "python",
-                "args": ["server.py"],
+                "command": sys.executable,
+                "args": [str(server)],
                 "environment": {"TOKEN": "secret"},
                 "enabled": True,
             },

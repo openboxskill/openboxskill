@@ -38,7 +38,11 @@ def create_app(
         runtime_workspace=settings.resolved_agent_workspace
     )
     run_registry = RunRegistry()
-    container = RuntimeContainer(settings, run_registry)
+    container = RuntimeContainer(
+        settings,
+        run_registry,
+        capability_manager=capability_manager,
+    )
     services = AppServices(
         settings=settings,
         env_path=Path(env_path),

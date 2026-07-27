@@ -233,6 +233,10 @@ Copy-Item .env.example .env
 | `ENABLE_KIMI_TOOL` | 本机存在 Kimi Code CLI 时启用委托工具，默认 true | 否 |
 | `KIMI_MODEL` | 可选 Kimi 模型别名；为空时使用本机默认配置 | 否 |
 | `ENABLE_CURSOR_CLOUD_TOOL` | 配置 Cursor Key 后启用 Cloud Agent，默认 true | 否 |
+| `ENABLE_MCP_TOOLS` | 连接能力中心中已启用的 MCP server，默认 true | 否 |
+| `MCP_CONNECT_TIMEOUT_SECONDS` | 每个 MCP server 初始化超时，默认 10 秒 | 否 |
+| `MCP_CALL_TIMEOUT_SECONDS` | 单次 MCP tool 调用超时，默认 30 秒 | 否 |
+| `MCP_REQUIRE_APPROVAL` | 所有 MCP tool 强制审批，默认 true | 否 |
 | `CURSOR_API_KEY` | Cursor Cloud Agents API Key，仅从本机环境读取 | 使用 Cursor 时 |
 | `CURSOR_MODEL` | 可选 Cursor Cloud 模型 ID | 否 |
 | `APPROVAL_TIMEOUT_SECONDS` | 风险操作等待审批的秒数，默认 120 | 否 |
@@ -460,6 +464,7 @@ class FinanceAgent(BaseAgent):
 - `get_cursor_cloud_usage`（查询 Cursor 官方 Token 用量）
 - `read_web_page`
 - `call_n8n_webhook`（配置 `N8N_WEBHOOK_URL` 后）
+- `mcp__<server>__<tool>`（能力中心中 MCP server 完成真实 initialize 后）
 
 项目命令不经过 shell，只允许工作区 Python 脚本、pytest、Ruff、compileall 与只读 Git
 命令。文件工具禁止访问 `.env`、`.git` 和 Context Engine 会话数据。Codex 使用
@@ -488,6 +493,16 @@ registry.register_function(
 
 `ExternalAPITool` 可作为 n8n、Codex、Factory.ai 和其他 Web API 的统一 JSON 连接基础；
 生产环境应增加域名白名单、重试、速率限制、审批与审计。
+
+MCP server 配置只是连接授权，不代表其工具自动可信。Bigbox 默认把所有 MCP tool 标为
+外部执行并逐次审批，不采信 server annotation 降低风险；只有显式设置
+`MCP_REQUIRE_APPROVAL=false` 后，逐 server 配置的只读工具白名单才免审批。stdio 只执行
+解析后的 executable 与参数，不经过 shell；子进程只继承 SDK 的基础环境白名单和用户
+显式配置的环境变量。HTTP/SSE 仅接受 `http/https`，非 loopback URL 会在能力中心标出
+“外部数据连接”。reset 与 shutdown 会关闭 session、transport 和 stdio 子进程。
+
+MCP 当前锁定稳定 v1：`mcp>=1.28,<2`。版本依据和真实 stdio spike 见
+[`docs/MCP_SDK_DECISION.md`](docs/MCP_SDK_DECISION.md)。
 
 ## 测试
 

@@ -76,19 +76,25 @@ def create_assets_router(services: AppServices) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.post("/api/capabilities/mcp", status_code=201)
-    def add_mcp(payload: MCPServerRequest) -> dict[str, Any]:
-        try:
-            return capability_manager.add_mcp_server(payload.model_dump())
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    @router.put("/api/capabilities/mcp/{server_id}")
-    def update_mcp(
-        server_id: str,
+    async def add_mcp(
         payload: MCPServerRequest,
+        request: Request,
     ) -> dict[str, Any]:
         try:
-            return capability_manager.update_mcp_server(
+            result = capability_manager.add_mcp_server(payload.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        await request.app.state.container.reset()
+        return result
+
+    @router.put("/api/capabilities/mcp/{server_id}")
+    async def update_mcp(
+        server_id: str,
+        payload: MCPServerRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        try:
+            result = capability_manager.update_mcp_server(
                 server_id,
                 payload.model_dump(),
             )
@@ -96,13 +102,16 @@ def create_assets_router(services: AppServices) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        await request.app.state.container.reset()
+        return result
 
     @router.delete("/api/capabilities/mcp/{server_id}", status_code=204)
-    def delete_mcp(server_id: str) -> None:
+    async def delete_mcp(server_id: str, request: Request) -> None:
         try:
             capability_manager.delete_mcp_server(server_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await request.app.state.container.reset()
 
     @router.post("/api/capabilities/mcp/{server_id}/test")
     def test_mcp(server_id: str) -> dict[str, Any]:

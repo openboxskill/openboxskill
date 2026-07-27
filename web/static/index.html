@@ -229,6 +229,8 @@
           <label class="mcp-command-field"><span>参数（每行一个）</span><textarea id="mcp-args" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem"></textarea></label>
           <label class="mcp-url-field" hidden><span>URL</span><input id="mcp-url" type="url" placeholder="http://127.0.0.1:3000/mcp"></label>
           <label><span>环境变量（KEY=VALUE，每行一个）</span><textarea id="mcp-environment" rows="3" placeholder="密钥仅保存在本机配置"></textarea></label>
+          <label><span>只读工具白名单（每行一个）</span><textarea id="mcp-read-only-tools" rows="3"
+            placeholder="仅在全局关闭强制审批后生效"></textarea></label>
           <label class="inline-check"><input id="mcp-enabled" type="checkbox" checked><span>启用此法阵</span></label>
           <div class="mcp-form-actions"><button id="mcp-cancel" type="button" hidden>取消编辑</button><button type="submit">保存法阵</button></div>
           <p id="mcp-feedback" class="model-feedback" aria-live="polite"></p>

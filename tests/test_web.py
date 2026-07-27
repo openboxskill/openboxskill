@@ -1,9 +1,13 @@
 import base64
+import threading
+import time
 
 from fastapi.testclient import TestClient
 
 from capabilities.manager import CapabilityManager
 from config.settings import Settings
+from core.approval import ApprovalRequest
+from core.graph import AgentGraph
 from web.app import create_app
 
 
@@ -94,6 +98,92 @@ def test_stop_unknown_run_returns_not_found(tmp_path):
         response = client.post("/api/runs/not-running/stop")
 
     assert response.status_code == 404
+
+
+def _start_pending_approval(client, approval_id, run_id):
+    broker = client.app.state.container.runtime.approval_broker
+    now = time.time()
+    request = ApprovalRequest(
+        approval_id=approval_id,
+        run_id=run_id,
+        tool_call_id=f"tool-{approval_id}",
+        tool_name="write_workspace_file",
+        risk_level="write",
+        summary="修改测试文件",
+        arguments_preview={"path": "test.txt"},
+        created_at=now,
+        expires_at=now + 30,
+    )
+    decisions = []
+    thread = threading.Thread(
+        target=lambda: decisions.append(
+            broker.request(request, timeout_seconds=30)
+        ),
+    )
+    thread.start()
+    deadline = time.monotonic() + 1
+    while not broker.pending(run_id) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return broker, thread, decisions
+
+
+def test_approval_api_enforces_ownership_and_conflicts(tmp_path):
+    with make_client(tmp_path) as client:
+        _broker, thread, decisions = _start_pending_approval(
+            client,
+            "approval-web-1",
+            "run-owner",
+        )
+
+        pending = client.get("/api/approvals", params={"run_id": "run-owner"})
+        other = client.get("/api/approvals", params={"run_id": "other-run"})
+        wrong_owner = client.post(
+            "/api/runs/other-run/approvals/approval-web-1",
+            json={"approved": True},
+        )
+        approved = client.post(
+            "/api/runs/run-owner/approvals/approval-web-1",
+            json={"approved": True},
+        )
+        repeated = client.post(
+            "/api/runs/run-owner/approvals/approval-web-1",
+            json={"approved": True},
+        )
+        conflict = client.post(
+            "/api/runs/run-owner/approvals/approval-web-1",
+            json={"approved": False},
+        )
+        thread.join(timeout=1)
+
+    assert pending.status_code == 200
+    assert pending.json()["count"] == 1
+    assert pending.json()["pending"][0]["run_id"] == "run-owner"
+    assert pending.json()["persistence"] == "process_only"
+    assert other.json()["count"] == 0
+    assert wrong_owner.status_code == 404
+    assert approved.status_code == 200
+    assert repeated.json()["status"] == "unchanged"
+    assert conflict.status_code == 409
+    assert decisions == ["approved"]
+
+
+def test_stop_run_cancels_pending_approval(tmp_path):
+    with make_client(tmp_path) as client:
+        _broker, thread, decisions = _start_pending_approval(
+            client,
+            "approval-stop-1",
+            "run-stop",
+        )
+        cancellation = threading.Event()
+        with client.app.state.active_runs_lock:
+            client.app.state.active_runs["run-stop"] = cancellation
+
+        response = client.post("/api/runs/run-stop/stop")
+        thread.join(timeout=1)
+
+    assert response.status_code == 200
+    assert cancellation.is_set()
+    assert decisions == ["cancelled"]
 
 
 def test_project_tree_api_exposes_authorized_runtime_project(tmp_path):
@@ -270,6 +360,87 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
         "user",
         "assistant",
     ]
+
+
+def test_ag_ui_maps_approval_events_to_named_custom_events(
+    monkeypatch,
+    tmp_path,
+):
+    original_invoke = AgentGraph.invoke
+
+    def invoke_with_approval_events(
+        self,
+        *args,
+        progress_callback=None,
+        run_id="",
+        **kwargs,
+    ):
+        progress_callback(
+            {
+                "type": "approval_required",
+                "run_id": run_id,
+                "approval_id": "approval-stream-1",
+                "tool_call_id": "tool-stream-1",
+                "tool_name": "write_workspace_file",
+            }
+        )
+        progress_callback(
+            {
+                "type": "approval_resolved",
+                "run_id": run_id,
+                "approval_id": "approval-stream-1",
+                "tool_call_id": "tool-stream-1",
+                "decision": "approved",
+            }
+        )
+        return original_invoke(
+            self,
+            *args,
+            progress_callback=progress_callback,
+            run_id=run_id,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(AgentGraph, "invoke", invoke_with_approval_events)
+    payload = {
+        "threadId": "thread-approval",
+        "runId": "run-approval",
+        "state": {},
+        "messages": [
+            {"id": "user-approval", "role": "user", "content": "写一个计划"}
+        ],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+
+    with make_client(tmp_path) as client:
+        response = client.post("/api/ag-ui", json=payload)
+
+    assert '"name":"bigbox.approval_request"' in response.text
+    assert '"name":"bigbox.approval_resolved"' in response.text
+    assert '"tool_call_id":"tool-stream-1"' in response.text
+
+
+def test_frontend_contains_process_local_approval_state_machine(tmp_path):
+    with make_client(tmp_path) as client:
+        script = client.get("/static/app.js")
+        styles = client.get("/static/styles.css")
+
+    for state in (
+        "pending",
+        "approving",
+        "denying",
+        "approved",
+        "denied",
+        "timeout",
+        "cancelled",
+    ):
+        assert state in script.text
+    assert "bigbox.approval_request" in script.text
+    assert "应用重启后待审批任务不会继续" in script.text
+    assert "/api/approvals" in script.text
+    assert ".approval-card" in styles.text
 
 
 def test_attachment_upload_can_be_used_by_ag_ui(tmp_path):

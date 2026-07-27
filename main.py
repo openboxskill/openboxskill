@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from config import get_settings
+from core.approval import ApprovalBroker
 from core.graph import AgentGraph, build_graph
 
 logger = logging.getLogger(__name__)
@@ -42,11 +43,21 @@ def prepare_packaged_workspace() -> Path | None:
     return None
 
 
-def run_once(user_input: str, runtime: AgentGraph | None = None) -> dict:
+def run_once(
+    user_input: str,
+    runtime: AgentGraph | None = None,
+    *,
+    approval_broker: ApprovalBroker | None = None,
+    progress_callback=None,
+) -> dict:
     """Run one request through Manager -> Router -> Sub Agent."""
     runtime = runtime or build_graph()
-    state = runtime.invoke(user_input)
-    return {
+    state = runtime.invoke(
+        user_input,
+        approval_broker=approval_broker,
+        progress_callback=progress_callback,
+    )
+    result = {
         "manager": state["manager_result"],
         "routing": {
             "task_type": state["task_type"],
@@ -55,6 +66,42 @@ def run_once(user_input: str, runtime: AgentGraph | None = None) -> dict:
         },
         "output": state["final_result"],
     }
+    blocked = [
+        item
+        for item in state["final_result"].get("tool_trace", [])
+        if item.get("approval") in {"denied", "timeout", "cancelled"}
+    ]
+    if blocked:
+        result["approval_notice"] = (
+            "检测到高危操作已拦截；请在桌面端批准后重新执行。"
+        )
+    return result
+
+
+def cli_approval_callback(broker: ApprovalBroker):
+    """Build a synchronous, default-deny approval prompt for interactive CLI."""
+
+    def notify(event: dict) -> None:
+        if event.get("type") != "approval_required":
+            return
+        print("\n检测到需要审批的工具调用")
+        print(f"工具：{event.get('tool_name') or event.get('tool')}")
+        print(f"风险：{event.get('risk_level')}")
+        print(f"说明：{event.get('summary')}")
+        preview = event.get("arguments_preview") or {}
+        for key, value in preview.items():
+            print(f"  {key}: {value}")
+        try:
+            approved = input("批准执行？[y/N] ").strip().casefold() in {
+                "y",
+                "yes",
+            }
+        except (EOFError, KeyboardInterrupt):
+            approved = False
+            print()
+        broker.resolve(str(event["approval_id"]), approved)
+
+    return notify
 
 
 def main() -> None:
@@ -113,10 +160,25 @@ def main() -> None:
     )
 
     if args.once:
-        print(json.dumps(run_once(args.once, runtime), ensure_ascii=False, indent=2))
+        broker = ApprovalBroker(
+            timeout_seconds=settings.approval_timeout_seconds,
+            mode="auto_deny",
+        )
+        print(
+            json.dumps(
+                run_once(
+                    args.once,
+                    runtime,
+                    approval_broker=broker,
+                ),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return
 
     print("输入任务开始，输入 exit / quit / 退出 结束。")
+    approval_callback = cli_approval_callback(runtime.approval_broker)
     while True:
         try:
             user_input = input("\nYou > ").strip()
@@ -129,7 +191,17 @@ def main() -> None:
             print("再见。")
             break
         try:
-            print(json.dumps(run_once(user_input, runtime), ensure_ascii=False, indent=2))
+            print(
+                json.dumps(
+                    run_once(
+                        user_input,
+                        runtime,
+                        progress_callback=approval_callback,
+                    ),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
         except Exception as exc:
             logger.exception("Agent workflow failed")
             print(f"系统执行失败：{exc}")

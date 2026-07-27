@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from queue import Queue
@@ -33,6 +34,7 @@ from pydantic import BaseModel, Field, field_validator
 from attachments.store import AttachmentStore
 from capabilities.manager import CapabilityManager
 from config.settings import Settings, get_settings
+from core.approval import ApprovalBroker
 from core.autonomy import build_execution_plan
 from core.cancellation import AgentRunCancelled
 from core.graph import AgentGraph, build_graph
@@ -154,6 +156,12 @@ class PermissionConfigRequest(BaseModel):
     manager_access: bool = True
 
 
+class ApprovalDecisionRequest(BaseModel):
+    """One explicit user decision for a pending tool approval."""
+
+    approved: bool
+
+
 class RuntimeContainer:
     """Lazily builds the graph so importing the web app has no side effects."""
 
@@ -173,6 +181,7 @@ class RuntimeContainer:
         """Discard the graph so the next request uses updated settings."""
         with self._lock:
             if self._runtime is not None:
+                self._runtime.approval_broker.shutdown()
                 self._runtime.memory.shutdown(
                     self.settings.mempalace_shutdown_timeout_seconds
                 )
@@ -187,6 +196,7 @@ class RuntimeContainer:
         with self._lock:
             if self._runtime is None:
                 return True
+            self._runtime.approval_broker.shutdown()
             return self._runtime.memory.shutdown(
                 self.settings.mempalace_shutdown_timeout_seconds
             )
@@ -277,6 +287,8 @@ def create_app(
         redoc_url=None,
         lifespan=lifespan,
     )
+    app.state.active_runs = active_runs
+    app.state.active_runs_lock = active_runs_lock
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/", include_in_schema=False)
@@ -713,6 +725,10 @@ def create_app(
                 incoming_messages=[incoming_message],
                 attachments=prepared_attachments,
                 project_context=project_context,
+                approval_broker=ApprovalBroker(
+                    timeout_seconds=settings.approval_timeout_seconds,
+                    mode="auto_deny",
+                ),
             )
             return _serialize_state(state)
         except ValueError as exc:
@@ -898,6 +914,7 @@ def create_app(
                             project_context=project_context,
                             progress_callback=progress_events.put,
                             cancellation_event=cancellation_event,
+                            run_id=payload.run_id,
                         )
                     except Exception as exc:  # noqa: BLE001 - worker boundary
                         result_box["error"] = exc
@@ -914,8 +931,12 @@ def create_app(
                     progress = progress_events.get()
                     if progress.get("type") == "_workflow_finished":
                         break
+                    event_name = {
+                        "approval_required": "bigbox.approval_request",
+                        "approval_resolved": "bigbox.approval_resolved",
+                    }.get(progress.get("type"), "bigbox.progress")
                     yield encoder.encode(
-                        CustomEvent(name="bigbox.progress", value=progress)
+                        CustomEvent(name=event_name, value=progress)
                     )
                 worker.join(timeout=1)
                 if "error" in result_box:
@@ -997,7 +1018,55 @@ def create_app(
         if cancellation_event is None:
             raise HTTPException(status_code=404, detail="Active run not found")
         cancellation_event.set()
+        request_broker = app.state.container.runtime.approval_broker
+        request_broker.cancel_run(run_id)
         return {"status": "stopping", "run_id": run_id}
+
+    @app.get("/api/approvals")
+    def approvals(
+        request: Request,
+        run_id: str | None = Query(default=None, max_length=200),
+    ) -> dict[str, Any]:
+        """Return only approvals still pending in this process."""
+        broker = request.app.state.container.runtime.approval_broker
+        items = [asdict(item) for item in broker.pending(run_id)]
+        return {
+            "pending": items,
+            "count": len(items),
+            "persistence": "process_only",
+        }
+
+    @app.post("/api/runs/{run_id}/approvals/{approval_id}")
+    def resolve_approval(
+        run_id: str,
+        approval_id: str,
+        payload: ApprovalDecisionRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """Resolve a pending approval with run ownership and conflict checks."""
+        broker = request.app.state.container.runtime.approval_broker
+        status = broker.resolve_for_run(
+            approval_id,
+            run_id,
+            payload.approved,
+        )
+        if status in {"not_found", "ended"}:
+            raise HTTPException(
+                status_code=404,
+                detail="Pending approval not found for this run",
+            )
+        if status == "conflict":
+            raise HTTPException(
+                status_code=409,
+                detail="Approval was already resolved differently",
+            )
+        return {
+            "ok": True,
+            "status": status,
+            "run_id": run_id,
+            "approval_id": approval_id,
+            "decision": "approved" if payload.approved else "denied",
+        }
 
     @app.get("/api/history")
     def history(

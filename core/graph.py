@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event
 from typing import Any, TypedDict
+from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -16,12 +17,19 @@ from config.settings import Settings, get_settings
 from context.engine import ContextEngine
 from context.session_store import SessionStore
 from core.agent import AgentProtocol, create_chat_model
+from core.approval import ApprovalBroker
 from core.autonomy import build_execution_plan, verify_execution
 from core.cancellation import (
     AgentRunCancelled,
     bind_cancellation,
     raise_if_cancelled,
     reset_cancellation,
+)
+from core.observability import (
+    RunContext,
+    bind_run_context,
+    current_run_context,
+    reset_run_context,
 )
 from core.projects import ProjectCatalog
 from core.router import AgentRouter
@@ -76,6 +84,7 @@ class AgentGraph:
     context_engine: ContextEngine
     capabilities: dict[str, list[str]]
     usage: UsageManager
+    approval_broker: ApprovalBroker
 
     def invoke(
         self,
@@ -88,13 +97,23 @@ class AgentGraph:
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancellation_event: Event | None = None,
         project_context: dict[str, Any] | None = None,
+        run_id: str = "",
+        approval_broker: ApprovalBroker | None = None,
     ) -> AgentState:
         """Run one request and persist the final conversation record."""
+        effective_run_id = run_id or uuid4().hex
         messages = incoming_messages or [
             *(recent_context or []),
             {"role": "user", "content": user_input},
         ]
-        token = bind_cancellation(cancellation_event)
+        cancellation_token = bind_cancellation(cancellation_event)
+        context_token = bind_run_context(
+            RunContext(
+                run_id=effective_run_id,
+                progress_callback=progress_callback,
+                approval_broker=approval_broker or self.approval_broker,
+            )
+        )
         try:
             raise_if_cancelled()
             state: AgentState = self.graph.invoke(
@@ -115,7 +134,8 @@ class AgentGraph:
                 config={"recursion_limit": 40},
             )
         finally:
-            reset_cancellation(token)
+            reset_run_context(context_token)
+            reset_cancellation(cancellation_token)
         self.memory.add_conversation(
             user_input=user_input,
             task_type=state["task_type"],
@@ -233,7 +253,12 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             incoming_messages=state["incoming_messages"],
         )
         iteration = int(state.get("iteration", 0)) + 1
-        callback = state.get("progress_callback")
+        run_context = current_run_context()
+        callback = (
+            run_context.progress_callback
+            if run_context is not None
+            else state.get("progress_callback")
+        )
         _safe_emit(
             callback,
             {
@@ -264,6 +289,12 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
                 state.get("attachments"),
                 directive,
                 callback,
+                run_id=run_context.run_id if run_context is not None else "",
+                approval_broker=(
+                    run_context.approval_broker
+                    if run_context is not None
+                    else None
+                ),
             )
         except AgentRunCancelled:
             raise
@@ -397,4 +428,8 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             ],
         },
         usage=usage,
+        approval_broker=ApprovalBroker(
+            timeout_seconds=settings.approval_timeout_seconds,
+            mode=settings.approval_mode,
+        ),
     )

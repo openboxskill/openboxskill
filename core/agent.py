@@ -226,6 +226,7 @@ class BaseAgent:
                                 "type": "approval_resolved",
                                 "approval_id": approval_id,
                                 "run_id": effective_run_id,
+                                "tool_call_id": stable_tool_call_id,
                                 "tool": call["name"],
                                 "decision": decision,
                             },

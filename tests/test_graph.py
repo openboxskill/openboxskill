@@ -7,6 +7,7 @@ from config.settings import Settings
 from core import graph as graph_module
 from core.cancellation import AgentRunCancelled
 from core.graph import build_graph
+from core.observability import current_run_context
 
 
 def test_graph_runs_manager_router_and_creative_agent(tmp_path: Path):
@@ -55,6 +56,22 @@ def test_graph_emits_route_decision_before_run_summary(tmp_path: Path):
     assert route_index < summary_index
     assert events[route_index]["agent"]
     assert events[route_index]["reason"]
+
+
+def test_runtime_only_approval_context_does_not_enter_graph_state(tmp_path):
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+
+    state = runtime.invoke("分析计划", run_id="run-context-test")
+
+    assert "approval_broker" not in state
+    assert "run_id" not in state
+    assert current_run_context() is None
 
 
 def test_follow_up_keeps_previous_task_route(tmp_path: Path):

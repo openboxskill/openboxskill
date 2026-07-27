@@ -12,6 +12,13 @@ from typing import Any, Literal
 ApprovalDecision = Literal["approved", "denied", "timeout", "cancelled"]
 ApprovalMode = Literal["gate", "auto_deny"]
 ApprovalNotifier = Callable[[dict[str, Any]], None]
+ApprovalResolution = Literal[
+    "resolved",
+    "unchanged",
+    "conflict",
+    "not_found",
+    "ended",
+]
 
 _SECRET_KEY_PARTS = (
     "api_key",
@@ -178,6 +185,27 @@ class ApprovalBroker:
                     "approved" if approved else "denied",
                 )
             return True
+
+    def resolve_for_run(
+        self,
+        approval_id: str,
+        run_id: str,
+        approved: bool,
+    ) -> ApprovalResolution:
+        """Resolve with ownership and conflict semantics for HTTP callers."""
+        desired: ApprovalDecision = "approved" if approved else "denied"
+        with self._lock:
+            record = self._records.get(approval_id)
+            if record is None or record.request.run_id != run_id:
+                return "not_found"
+            if record.decision is None:
+                self._finish_locked(record, desired)
+                return "resolved"
+            if record.decision == desired:
+                return "unchanged"
+            if record.decision in {"approved", "denied"}:
+                return "conflict"
+            return "ended"
 
     def cancel_run(self, run_id: str) -> int:
         """Cancel and wake every pending approval belonging to one run."""

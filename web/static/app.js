@@ -21,6 +21,7 @@ let pendingAttachments = [];
 let attachmentUploads = 0;
 let capabilityState = {skills: [], mcp_servers: [], summary: {}};
 let activeRunId = null;
+const approvalCards = new Map();
 let projects = [];
 let projectContext = JSON.parse(localStorage.getItem("bigbox-project-context") || "{}");
 let draftProjectContext = {...projectContext, selected_files: [...(projectContext.selected_files || [])]};
@@ -339,6 +340,125 @@ function addMessage(kind, label, content, routing = null) {
   return article;
 }
 
+function setApprovalCardState(approvalId, decision) {
+  const card = approvalCards.get(approvalId);
+  if (!card) return;
+  card.dataset.state = decision;
+  const status = card.querySelector(".approval-status");
+  const labels = {
+    pending: "等待你的决定",
+    approving: "正在批准…",
+    denying: "正在拒绝…",
+    approved: "已批准",
+    denied: "已拒绝",
+    timeout: "已超时",
+    cancelled: "已取消",
+  };
+  status.textContent = labels[decision] || decision;
+  card.querySelectorAll("button").forEach((button) => {
+    button.disabled = decision !== "pending";
+  });
+  if (!["pending", "approving", "denying"].includes(decision)) {
+    window.clearInterval(Number(card.dataset.timer || 0));
+  }
+}
+
+async function submitApproval(request, approved) {
+  const card = approvalCards.get(request.approval_id);
+  if (!card) return;
+  setApprovalCardState(request.approval_id, approved ? "approving" : "denying");
+  try {
+    const response = await fetch(
+      `/api/runs/${encodeURIComponent(request.run_id)}/approvals/${encodeURIComponent(request.approval_id)}`,
+      {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({approved}),
+      },
+    );
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.detail || "审批提交失败");
+    setApprovalCardState(request.approval_id, payload.decision);
+  } catch (error) {
+    card.querySelector(".approval-error").textContent =
+      `${error.message}，可重新点击或刷新状态。`;
+    setApprovalCardState(request.approval_id, "pending");
+  }
+}
+
+function renderApprovalCard(request) {
+  if (approvalCards.has(request.approval_id)) return approvalCards.get(request.approval_id);
+  clearWelcome();
+  const card = document.createElement("article");
+  card.className = "approval-card";
+  card.dataset.state = "pending";
+  const header = document.createElement("header");
+  const title = document.createElement("div");
+  const risk = document.createElement("span");
+  risk.className = `approval-risk ${request.risk_level || "execute"}`;
+  risk.textContent = request.risk_level || "execute";
+  const heading = document.createElement("strong");
+  heading.textContent = request.tool_name || request.tool || "未知工具";
+  title.append(risk, heading);
+  const status = document.createElement("span");
+  status.className = "approval-status";
+  header.append(title, status);
+  const summary = document.createElement("p");
+  summary.textContent = request.summary || "该工具调用需要你的明确批准。";
+  const preview = document.createElement("dl");
+  preview.className = "approval-preview";
+  Object.entries(request.arguments_preview || {}).forEach(([key, value]) => {
+    const term = document.createElement("dt");
+    term.textContent = key;
+    const description = document.createElement("dd");
+    description.textContent = value;
+    preview.append(term, description);
+  });
+  const note = document.createElement("small");
+  note.textContent = "仅当前进程有效；应用重启后待审批任务不会继续。";
+  const error = document.createElement("p");
+  error.className = "approval-error";
+  const actions = document.createElement("div");
+  actions.className = "approval-actions";
+  const deny = document.createElement("button");
+  deny.type = "button";
+  deny.className = "deny";
+  deny.textContent = "拒绝";
+  deny.addEventListener("click", () => submitApproval(request, false));
+  const approve = document.createElement("button");
+  approve.type = "button";
+  approve.className = "approve";
+  approve.textContent = "批准";
+  approve.addEventListener("click", () => submitApproval(request, true));
+  actions.append(deny, approve);
+  card.append(header, summary, preview, note, error, actions);
+  elements.conversation.append(card);
+  approvalCards.set(request.approval_id, card);
+  setApprovalCardState(request.approval_id, "pending");
+  const expiresAt = Number(request.expires_at || 0) * 1000;
+  if (expiresAt) {
+    const timer = window.setInterval(() => {
+      if (card.dataset.state !== "pending") return;
+      const remaining = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      status.textContent = remaining ? `等待决定 · ${remaining}s` : "等待超时确认";
+    }, 1000);
+    card.dataset.timer = String(timer);
+  }
+  scrollConversationToBottom();
+  return card;
+}
+
+async function loadPendingApprovals() {
+  try {
+    const response = await fetch("/api/approvals");
+    if (!response.ok) return;
+    const payload = await response.json();
+    (payload.pending || []).forEach(renderApprovalCard);
+  } catch {
+    // Pending approvals are process-local and can be retried on the next refresh.
+  }
+}
+
 async function loadStatus() {
   try {
     const response = await fetch("/api/status");
@@ -485,6 +605,14 @@ async function runCommand(message) {
         } else if (event.type === "CUSTOM" && event.name === "bigbox.plan") {
           activePhase = `规划完成 · ${event.value.steps.length} 步`;
           addProgressEntry(activePhase, "done");
+        } else if (event.type === "CUSTOM" && event.name === "bigbox.approval_request") {
+          activePhase = `等待审批 · ${event.value.tool_name || event.value.tool}`;
+          renderApprovalCard(event.value);
+          addProgressEntry(activePhase, "retry");
+        } else if (event.type === "CUSTOM" && event.name === "bigbox.approval_resolved") {
+          setApprovalCardState(event.value.approval_id, event.value.decision);
+          activePhase = `审批结果 · ${event.value.decision}`;
+          addProgressEntry(activePhase, event.value.decision === "approved" ? "done" : "failed");
         } else if (event.type === "CUSTOM" && event.name === "bigbox.progress") {
           const value = event.value;
           if (value.type === "iteration_started") {
@@ -1308,6 +1436,7 @@ loadStatus();
 loadUsage();
 loadHistory();
 loadProjects();
+loadPendingApprovals();
 initializeConversation();
 window.setInterval(syncRemoteConversation, 2_000);
 window.setInterval(loadHistory, 5_000);

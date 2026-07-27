@@ -1,0 +1,22 @@
+[
+  {"id":"literal-01","category":"literal","query":"Bigbox Agent 职责与边界","expected_path":"bigbox/agents.md"},
+  {"id":"literal-02","category":"literal","query":"Bigbox 当前架构 Context Engine","expected_path":"bigbox/architecture.md"},
+  {"id":"literal-03","category":"literal","query":"Bigbox 配置说明","expected_path":"bigbox/configuration.md"},
+  {"id":"literal-04","category":"literal","query":"Bigbox 操作手册","expected_path":"bigbox/operations.md"},
+  {"id":"literal-05","category":"literal","query":"AInews 系统架构","expected_path":"ainews/architecture.md"},
+  {"id":"literal-06","category":"literal","query":"AInews 微信发布","expected_path":"ainews/operations.md"},
+  {"id":"literal-07","category":"literal","query":"波动率门禁 IV-HV","expected_path":"finance/options/volatility-gate.md"},
+  {"id":"literal-08","category":"literal","query":"只读原则 观察工具","expected_path":"finance/engineering/readonly-principle.md"},
+  {"id":"literal-09","category":"literal","query":"SMC FVG 信号体系","expected_path":"finance/futures/smc-fvg-system.md"},
+  {"id":"literal-10","category":"literal","query":"3L 量价趋势交易体系","expected_path":"finance/market-reading/three-l-system.md"},
+  {"id":"synonym-01","category":"synonym","query":"哪只手把脑中的主意落到机器上","expected_path":"bigbox/agents.md"},
+  {"id":"synonym-02","category":"synonym","query":"为什么经历过的事情和确认过的规则不能混为一谈","expected_path":"bigbox/decisions/0002-curated-knowledge-boundary.md"},
+  {"id":"synonym-03","category":"synonym","query":"刚开机后怎样判断一切运转正常","expected_path":"bigbox/operations.md"},
+  {"id":"synonym-04","category":"synonym","query":"一堆来源怎样最后变成可阅读的成品","expected_path":"ainews/architecture.md"},
+  {"id":"synonym-05","category":"synonym","query":"存进候选箱等于所有读者都看见了吗","expected_path":"ainews/operations.md"},
+  {"id":"synonym-06","category":"synonym","query":"保险价格相对近期实际摆动离谱时是否该停手","expected_path":"finance/options/volatility-gate.md"},
+  {"id":"synonym-07","category":"synonym","query":"应用是否有权替本人按下成交确认键","expected_path":"finance/engineering/readonly-principle.md"},
+  {"id":"synonym-08","category":"synonym","query":"跳空留下的空白配合巨量玩家脚印怎么用","expected_path":"finance/futures/smc-fvg-system.md"},
+  {"id":"synonym-09","category":"synonym","query":"先看森林再选树最后决定何时动手","expected_path":"finance/market-reading/three-l-system.md"},
+  {"id":"synonym-10","category":"synonym","query":"第一条管道断了之后如何有序启用备用管道并告知可信度","expected_path":"finance/engineering/data-source-fallback.md"}
+]

@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     context_long_term_limit: int = Field(default=5, ge=0, le=50)
     context_knowledge_limit: int = Field(default=3, ge=0, le=20)
     knowledge_vector_enabled: bool = False
+    knowledge_qdrant_mode: Literal["local", "remote"] = "local"
+    knowledge_embedding_model: str = "BAAI/bge-small-zh-v1.5"
     memory_backend: Literal["auto", "local", "mempalace"] = "auto"
     mempalace_wing: str = "bigbox-personal"
     mempalace_palace_path: Path | None = None

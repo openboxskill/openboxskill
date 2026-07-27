@@ -169,11 +169,20 @@ py -3.13 -m venv .mempalace-venv
 仓库根目录使用标准名称 `.mempalace-venv` 时，开发版会自动发现侧车；发布版或自定义
 安装位置仍建议显式设置 `MEMPALACE_PYTHON` 与 `MEMPALACE_COMMAND`。
 
-未来启用 PostgreSQL 与 Qdrant 客户端：
+未来启用 PostgreSQL 与基础设施客户端：
 
 ```powershell
 python -m pip install -e ".[infrastructure]"
 ```
+
+单独试验 curated knowledge 的 Qdrant + FastEmbed 检索：
+
+```powershell
+python -m pip install -e ".[knowledge-vector]"
+```
+
+该 extra 不进入默认安装或当前 PyInstaller 发布物。首次使用还需要下载 embedding
+模型；Windows local mode 同一个数据库目录只能由一个 Qdrant client 进程打开。
 
 ## 环境变量
 
@@ -212,6 +221,8 @@ Copy-Item .env.example .env
 | `CONTEXT_LONG_TERM_LIMIT` | 长期语义记忆最大召回数，默认 5 | 否 |
 | `CONTEXT_KNOWLEDGE_LIMIT` | 本地知识文件最大命中数，默认 3 | 否 |
 | `KNOWLEDGE_VECTOR_ENABLED` | 实验性精选知识向量索引，默认 false | 否 |
+| `KNOWLEDGE_QDRANT_MODE` | `local` 使用本地目录，`remote` 使用 `QDRANT_URL`；默认 local | 否 |
+| `KNOWLEDGE_EMBEDDING_MODEL` | FastEmbed 模型，默认 `BAAI/bge-small-zh-v1.5` | 否 |
 | `AGENT_WORKSPACE` | Work Agent工作区；显式路径优先，默认会从发布目录向上识别源码根 | 否 |
 | `ENABLE_COMMAND_TOOLS` | 启用受控项目命令，默认 true | 否 |
 | `ENABLE_CODEX_TOOL` | 本机存在 Codex CLI 时启用委托工具，默认 true | 否 |
@@ -498,6 +509,18 @@ python -m evals.runner --mode rule --output evals/reports/rule.json
 
 首批 38 条人工期望和解释见 `evals/`。生成的 report 含请求文本和时效性指标，默认不进入
 Git；LLM shadow 尚未实现时会明确返回 `status="unavailable"`，不会伪造在线评测结果。
+
+curated knowledge 的 20 条准入评测：
+
+```powershell
+python -m evals.knowledge_runner
+python -m evals.knowledge_runner --output evals/reports/knowledge.json
+```
+
+其中 10 条为字面查询、10 条为同义改写。只有 hybrid 提高同义查询 recall@5 且不明显
+损伤字面查询时才会得到 `admitted=true`；依赖、模型或后端不可用时状态为
+`unavailable`，检索继续使用 Markdown 词法回退。当前测量与不开默认开关的原因见
+[`docs/QDRANT_KNOWLEDGE_EXPERIMENT.md`](docs/QDRANT_KNOWLEDGE_EXPERIMENT.md)。
 
 ## v0.3 边界与下一步
 

@@ -237,6 +237,13 @@ class MemoryManager:
         if self.knowledge_index is not None:
             relative = path.relative_to(self.knowledge_dir).as_posix()
             try:
+                register_path = getattr(
+                    self.knowledge_index,
+                    "set_document_path",
+                    None,
+                )
+                if callable(register_path):
+                    register_path(knowledge_doc_id(relative), relative)
                 self.knowledge_index.index_document(
                     knowledge_doc_id(relative),
                     self._knowledge_title(content, path.stem),
@@ -308,7 +315,7 @@ class MemoryManager:
                 return line[2:].strip() or fallback
         return fallback
 
-    def search_knowledge(
+    def _search_knowledge_lexical(
         self,
         query: str,
         limit: int | None = None,
@@ -375,6 +382,71 @@ class MemoryManager:
         ranked.sort(key=lambda item: (-item["score"], item["path"]))
         return ranked[:limit] if limit is not None else ranked
 
+    def search_knowledge(
+        self,
+        query: str,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fuse lexical and optional semantic ranks while preserving Markdown."""
+        lexical = self._search_knowledge_lexical(query)
+        if self.knowledge_index is None:
+            return lexical[:limit] if limit is not None else lexical
+        semantic_limit = max((limit or 5) * 4, 20)
+        try:
+            semantic = [
+                item
+                for item in self.knowledge_index.search(query, semantic_limit)
+                if self._knowledge_path_exists(str(item.get("path") or ""))
+            ]
+        except Exception:
+            logger.exception("Knowledge semantic search failed; using lexical")
+            semantic = []
+        if not semantic:
+            return lexical[:limit] if limit is not None else lexical
+
+        lexical_rank = {
+            str(item["path"]): rank
+            for rank, item in enumerate(lexical, start=1)
+        }
+        semantic_rank = {
+            str(item["path"]): rank
+            for rank, item in enumerate(semantic, start=1)
+        }
+        lexical_by_path = {str(item["path"]): item for item in lexical}
+        semantic_by_path = {str(item["path"]): item for item in semantic}
+        fused = []
+        for path in lexical_by_path.keys() | semantic_by_path.keys():
+            lexical_position = lexical_rank.get(path)
+            semantic_position = semantic_rank.get(path)
+            score = (
+                (1 / (60 + lexical_position) if lexical_position else 0)
+                + (1 / (60 + semantic_position) if semantic_position else 0)
+            )
+            base = dict(
+                semantic_by_path.get(path)
+                or lexical_by_path[path]
+            )
+            base["score"] = round(score, 8)
+            base["match"] = (
+                "hybrid"
+                if lexical_position and semantic_position
+                else ("semantic" if semantic_position else "lexical")
+            )
+            base["source"] = "curated_knowledge"
+            fused.append(base)
+        fused.sort(key=lambda item: (-float(item["score"]), str(item["path"])))
+        return fused[:limit] if limit is not None else fused
+
+    def _knowledge_path_exists(self, relative_path: str) -> bool:
+        if not relative_path:
+            return False
+        target = (self.knowledge_dir / relative_path).resolve()
+        try:
+            target.relative_to(self.knowledge_dir.resolve())
+        except ValueError:
+            return False
+        return target.is_file() and target.suffix.casefold() == ".md"
+
     def recall(
         self,
         query: str,
@@ -418,6 +490,31 @@ class MemoryManager:
         """Start backend recovery without exposing its implementation."""
         if self.vector_memory is not None:
             self.vector_memory.start()
+        if self.knowledge_index is not None:
+            for path in sorted(self.knowledge_dir.rglob("*.md")):
+                if not path.is_file():
+                    continue
+                content = path.read_text(encoding="utf-8", errors="ignore")
+                relative = path.relative_to(self.knowledge_dir).as_posix()
+                doc_id = knowledge_doc_id(relative)
+                try:
+                    register_path = getattr(
+                        self.knowledge_index,
+                        "set_document_path",
+                        None,
+                    )
+                    if callable(register_path):
+                        register_path(doc_id, relative)
+                    self.knowledge_index.index_document(
+                        doc_id,
+                        self._knowledge_title(content, path.stem),
+                        content,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Knowledge startup sync failed for %s",
+                        relative,
+                    )
 
     def shutdown(self, timeout: float = 5.0) -> bool:
         """Give the backend a bounded graceful-shutdown window."""

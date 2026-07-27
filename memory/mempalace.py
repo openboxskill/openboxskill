@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from memory.memory import MemoryManager
+from memory.qdrant_knowledge import build_qdrant_knowledge_index
 
 if TYPE_CHECKING:
     from config.settings import Settings
@@ -502,4 +503,13 @@ def build_memory_manager(settings: Settings) -> MemoryManager:
             timeout_seconds=settings.mempalace_timeout_seconds,
             wake_up_max_characters=settings.mempalace_wake_up_max_characters,
         )
-    return MemoryManager(settings.bigbox_memory_dir, vector_memory=vector_memory)
+    knowledge_index = (
+        build_qdrant_knowledge_index(settings)
+        if settings.knowledge_vector_enabled
+        else None
+    )
+    return MemoryManager(
+        settings.bigbox_memory_dir,
+        vector_memory=vector_memory,
+        knowledge_index=knowledge_index,
+    )

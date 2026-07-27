@@ -50,6 +50,7 @@ class Settings(BaseSettings):
         ge=1024,
         le=10 * 1024 * 1024 * 1024,
     )
+    summary_shutdown_timeout_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
     context_recent_messages: int = Field(default=12, ge=2, le=100)
     context_long_term_limit: int = Field(default=5, ge=0, le=50)
     context_knowledge_limit: int = Field(default=3, ge=0, le=20)

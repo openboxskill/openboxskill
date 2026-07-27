@@ -155,7 +155,7 @@ class ContextEngine:
             (
                 "会话摘要",
                 "session_summary",
-                bundle.session_summary,
+                str(bundle.session_summary.get("text") or ""),
                 min(1_200, self.max_tokens // 5),
             ),
             (

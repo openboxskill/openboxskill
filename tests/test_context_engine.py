@@ -117,3 +117,31 @@ def test_thirty_round_context_stays_inside_token_budget(tmp_path):
     assert bundle.stats.used <= 1_200
     assert bundle.stats.truncated is True
     assert bundle.stats.layer_tokens["recent_messages"] > 0
+
+
+def test_session_summary_text_enters_context_without_revision_metadata(tmp_path):
+    memory = MemoryManager(tmp_path / "data")
+    sessions = SessionStore(tmp_path / "sessions")
+    sessions.save("summary-context", [], {})
+    assert sessions.compare_and_swap_summary(
+        "summary-context",
+        0,
+        {
+            "text": "用户决定采用方案 B",
+            "covers_message_ids": ["old-1"],
+            "updated_at": "now",
+            "revision": 1,
+        },
+    )
+    engine = ContextEngine(memory, sessions, max_tokens=1_000)
+
+    bundle = engine.assemble(
+        thread_id="summary-context",
+        query="继续",
+        agent="manager_agent",
+        task_type="conversation",
+    )
+
+    assert "用户决定采用方案 B" in bundle.rendered
+    assert "covers_message_ids" not in bundle.rendered
+    assert bundle.stats.layers["session_summary"] == 1

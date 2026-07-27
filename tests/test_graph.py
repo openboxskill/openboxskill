@@ -64,6 +64,28 @@ def test_graph_emits_route_decision_before_run_summary(tmp_path: Path):
     assert all(event["timestamp"] for event in events)
 
 
+def test_summary_scheduler_failure_does_not_fail_main_response(tmp_path: Path):
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+
+    def fail_schedule(_thread_id):
+        raise RuntimeError("background unavailable")
+
+    runtime.summary_scheduler = fail_schedule
+    try:
+        state = runtime.invoke("我刚刚到家", thread_id="summary-failure")
+    finally:
+        runtime.shutdown()
+
+    assert state["final_result"]["status"] == "success"
+    assert runtime.summary_schedule_error == "RuntimeError"
+
+
 def test_retry_draft_is_never_emitted_as_an_assistant_answer(
     monkeypatch,
     tmp_path: Path,

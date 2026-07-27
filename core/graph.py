@@ -17,6 +17,7 @@ from capabilities.manager import CapabilityManager
 from config.settings import Settings, get_settings
 from context.engine import ContextEngine
 from context.session_store import SessionStore
+from context.summarizer import SessionSummarizer
 from core.agent import AgentProtocol, create_chat_model, extract_text_content
 from core.approval import ApprovalBroker
 from core.autonomy import build_execution_plan
@@ -120,10 +121,13 @@ class AgentGraph:
     checkpoint_keep_runs_per_thread: int
     tool_output_store: ToolOutputStore
     tool_output_retention_days: int
+    summarizer: SessionSummarizer
     memory_shutdown_timeout_seconds: float
+    summary_scheduler: Callable[[str], None] | None = None
     checkpoint_maintenance_done: bool = False
     tool_output_maintenance_done: bool = False
     tool_output_maintenance_error: str = ""
+    summary_schedule_error: str = ""
     _sync_loop: asyncio.AbstractEventLoop | None = None
     _sync_thread: Thread | None = None
     _sync_lock: Lock = field(default_factory=Lock)
@@ -385,6 +389,11 @@ class AgentGraph:
                 "project_context": state.get("project_context", {}),
             },
         )
+        if self.summary_scheduler is not None:
+            try:
+                self.summary_scheduler(thread_id)
+            except Exception as exc:  # noqa: BLE001 - summary cannot fail the run
+                self.summary_schedule_error = type(exc).__name__
         await self.checkpoints.record_run(
             checkpoint_thread_id=checkpoint_thread_id,
             conversation_thread_id=thread_id,
@@ -479,9 +488,10 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         ),
     }
     memory = build_memory_manager(settings)
+    sessions = SessionStore(settings.bigbox_memory_dir / "sessions")
     context_engine = ContextEngine(
         memory,
-        SessionStore(settings.bigbox_memory_dir / "sessions"),
+        sessions,
         max_tokens=settings.context_max_tokens,
         recent_message_limit=settings.context_recent_messages,
         long_term_limit=settings.context_long_term_limit,
@@ -490,6 +500,12 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         memory_item_tokens=settings.context_memory_item_tokens,
         knowledge_item_tokens=settings.context_knowledge_item_tokens,
         tool_item_tokens=settings.context_tool_item_tokens,
+    )
+    summarizer = SessionSummarizer(
+        sessions,
+        model,
+        provider,
+        usage,
     )
     checkpoint_runtime = CheckpointRuntime(
         settings.bigbox_memory_dir / "checkpoints.sqlite",
@@ -997,5 +1013,6 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         checkpoint_keep_runs_per_thread=settings.checkpoint_keep_runs_per_thread,
         tool_output_store=tool_output_store,
         tool_output_retention_days=settings.tool_output_retention_days,
+        summarizer=summarizer,
         memory_shutdown_timeout_seconds=settings.mempalace_shutdown_timeout_seconds,
     )

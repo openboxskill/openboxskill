@@ -41,6 +41,7 @@ class SessionStore:
                 "thread_id": thread_id,
                 "messages": [],
                 "state": {},
+                "summary": {},
                 "updated_at": None,
             }
         return json.loads(path.read_text(encoding="utf-8"))
@@ -61,12 +62,21 @@ class SessionStore:
         messages: list[dict[str, str]],
         state: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        data = {
+        existing = self._load_unlocked(thread_id)
+        data: dict[str, Any] = {
             "thread_id": thread_id,
             "messages": messages,
             "state": state or {},
+            "summary": dict(existing.get("summary") or {}),
             "updated_at": datetime.now(UTC).isoformat(),
         }
+        return self._write_unlocked(thread_id, data)
+
+    def _write_unlocked(
+        self,
+        thread_id: str,
+        data: dict[str, Any],
+    ) -> dict[str, Any]:
         path = self._path(thread_id)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(
@@ -75,6 +85,39 @@ class SessionStore:
         )
         temporary.replace(path)
         return data
+
+    def compare_and_swap_summary(
+        self,
+        thread_id: str,
+        expected_revision: int,
+        summary: dict[str, Any],
+    ) -> bool:
+        """Write a summary only when the stored revision still matches."""
+        with self._lock:
+            path = self._path(thread_id)
+            if not path.exists():
+                return False
+            data = self._load_unlocked(thread_id)
+            current = data.get("summary") or {}
+            try:
+                revision = int(current.get("revision", 0))
+            except (TypeError, ValueError):
+                return False
+            if revision != expected_revision:
+                return False
+            data["summary"] = dict(summary)
+            data["updated_at"] = datetime.now(UTC).isoformat()
+            self._write_unlocked(thread_id, data)
+            return True
+
+    def delete(self, thread_id: str) -> bool:
+        """Delete the complete session document, including its summary."""
+        with self._lock:
+            path = self._path(thread_id)
+            if not path.exists():
+                return False
+            path.unlink()
+            return True
 
     def merge_messages(
         self,

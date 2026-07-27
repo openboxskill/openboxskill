@@ -85,16 +85,51 @@ class RuntimeContainer:
         self.run_registry = run_registry
         self._runtime: AgentGraph | None = None
         self._lock = Lock()
+        self._background_tasks: set[asyncio.Task[bool]] = set()
 
     @property
     def runtime(self) -> AgentGraph:
         with self._lock:
             if self._runtime is None:
                 self._runtime = build_graph(self.settings)
+                self._runtime.summary_scheduler = self.schedule_summary
             return self._runtime
+
+    def schedule_summary(self, thread_id: str) -> None:
+        """Track one derived summary task under the application lifecycle."""
+        runtime = self.runtime
+        if not runtime.summarizer.enabled:
+            return
+        task = asyncio.create_task(
+            runtime.summarizer.update(thread_id),
+            name=f"bigbox-summary-{thread_id}",
+        )
+        self._background_tasks.add(task)
+        task.add_done_callback(self._summary_finished)
+
+    def _summary_finished(self, task: asyncio.Task[bool]) -> None:
+        self._background_tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    async def _drain_background_tasks(self) -> None:
+        tasks = list(self._background_tasks)
+        if not tasks:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=self.settings.summary_shutdown_timeout_seconds,
+            )
+        except TimeoutError:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def reset(self) -> None:
         """Discard the graph so the next request uses updated settings."""
+        await self._drain_background_tasks()
         with self._lock:
             runtime = self._runtime
             self._runtime = None
@@ -108,6 +143,7 @@ class RuntimeContainer:
     async def shutdown(self) -> bool:
         """Bound shutdown by the configured memory-worker grace period."""
         await self.run_registry.cancel_all(self.settings.run_cancel_timeout_seconds)
+        await self._drain_background_tasks()
         with self._lock:
             if self._runtime is None:
                 return True

@@ -23,6 +23,7 @@ EXPECTED_API_ROUTES = {
     ("GET", "/api/projects/tree"),
     ("GET", "/api/runs/{run_id}"),
     ("GET", "/api/sessions/{thread_id}"),
+    ("DELETE", "/api/sessions/{thread_id}"),
     ("GET", "/api/status"),
     ("GET", "/api/usage"),
     ("POST", "/api/ag-ui"),

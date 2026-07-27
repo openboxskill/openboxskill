@@ -12,6 +12,7 @@ Kimi Code 的扩展边界。
 - LangGraph 执行 Router、Planner、受控 Specialist、Verifier 与可恢复 Checkpoint
 - Specialist 草稿与最终回复分离；只有验证通过后的 Final Response 可对用户发消息
 - 超过 2,000 token 的工具原文脱敏外置，并通过 opaque reference 分页回查
+- 长会话以 revision + compare-and-swap 维护派生摘要，原始 Session 仍是事实源
 - 两个以上显式独立交付物按稳定 subtask id 顺序执行；依赖步骤保持单任务
 - 四个职责明确的 Agent：总管、知识库、工作执行、创意
 - 用户资料、对话记录、知识文件三类本地记忆接口
@@ -99,6 +100,11 @@ Bigbox-AI-Agent/
 │   ├── outcomes.py
 │   ├── tool_output_store.py
 │   └── router.py
+├── context/
+│   ├── engine.py
+│   ├── session_store.py
+│   ├── summarizer.py
+│   └── tokens.py
 ├── agents/
 │   ├── manager_agent.py
 │   ├── knowledge_agent.py
@@ -200,6 +206,7 @@ Copy-Item .env.example .env
 | `TOOL_OUTPUT_RETENTION_DAYS` | 外置工具原文保留天数，默认 7 | 否 |
 | `TOOL_OUTPUT_SINGLE_FILE_MAX_BYTES` | 单个工具原文文件上限，默认 10 MiB | 否 |
 | `TOOL_OUTPUT_TOTAL_MAX_BYTES` | 工具原文目录总上限，默认 200 MiB | 否 |
+| `SUMMARY_SHUTDOWN_TIMEOUT_SECONDS` | 后台摘要关闭等待，最大 5 秒 | 否 |
 | `CONTEXT_RECENT_MESSAGES` | 每个 thread 保留的近期消息数，默认 12 | 否 |
 | `CONTEXT_LONG_TERM_LIMIT` | 长期语义记忆最大召回数，默认 5 | 否 |
 | `CONTEXT_KNOWLEDGE_LIMIT` | 本地知识文件最大命中数，默认 3 | 否 |

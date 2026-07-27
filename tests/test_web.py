@@ -385,6 +385,32 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
     ]
 
 
+def test_delete_session_removes_messages_and_summary(tmp_path):
+    with make_client(tmp_path) as client:
+        created = client.post(
+            "/api/chat",
+            json={"message": "写一个计划", "thread_id": "delete-session"},
+        )
+        sessions = client.app.state.container.runtime.context_engine.sessions
+        assert sessions.compare_and_swap_summary(
+            "delete-session",
+            0,
+            {
+                "text": "derived",
+                "covers_message_ids": [],
+                "updated_at": "now",
+                "revision": 1,
+            },
+        )
+        deleted = client.delete("/api/sessions/delete-session")
+        restored = client.get("/api/sessions/delete-session")
+
+    assert created.status_code == 200
+    assert deleted.status_code == 204
+    assert restored.json()["messages"] == []
+    assert restored.json()["summary"] == {}
+
+
 def test_ag_ui_forwards_each_final_response_chunk(monkeypatch, tmp_path):
     async def fake_stream(self, *, on_delta, **_kwargs):
         on_delta("第一段")

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from web.dependencies import AppServices
 from web.schemas import KnowledgeNoteRequest, MobileProjectTreeRequest
@@ -131,5 +131,13 @@ def create_mobile_router(services: AppServices) -> APIRouter:
     def session(thread_id: str, request: Request) -> dict[str, Any]:
         """Restore one complete persisted Context Engine thread."""
         return request.app.state.container.runtime.context_engine.sessions.load(thread_id)
+
+    @router.delete("/api/sessions/{thread_id}", status_code=204)
+    def delete_session(thread_id: str, request: Request) -> Response:
+        """Delete authoritative messages and the derived summary together."""
+        sessions = request.app.state.container.runtime.context_engine.sessions
+        if not sessions.delete(thread_id):
+            raise HTTPException(status_code=404, detail="Session not found")
+        return Response(status_code=204)
 
     return router

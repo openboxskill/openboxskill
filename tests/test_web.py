@@ -1,4 +1,5 @@
 import base64
+import json
 import threading
 import time
 
@@ -36,6 +37,14 @@ def make_client(tmp_path):
             capability_manager=capabilities,
         )
     )
+
+
+def _sse_events(text):
+    return [
+        json.loads(line.removeprefix("data: "))
+        for line in text.splitlines()
+        if line.startswith("data: ")
+    ]
 
 
 def test_web_console_and_status(tmp_path):
@@ -354,6 +363,26 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
     assert '"name":"bigbox.progress"' in response.text
     assert '"type":"TEXT_MESSAGE_CONTENT"' in response.text
     assert '"type":"RUN_FINISHED"' in response.text
+
+    events = _sse_events(response.text)
+    routing = next(
+        event["value"]
+        for event in events
+        if event.get("name") == "bigbox.routing"
+    )
+    plan = next(
+        event["value"]
+        for event in events
+        if event.get("name") == "bigbox.plan"
+    )
+    finished = next(
+        event for event in events if event.get("type") == "RUN_FINISHED"
+    )
+    final_state = finished["result"]
+    assert routing["task_type"] == final_state["routing"]["task_type"]
+    assert routing["selected_agent"] == final_state["routing"]["selected_agent"]
+    assert routing["reason"] == final_state["routing"]["reason"]
+    assert plan == final_state["autonomy"]["plan"]
 
     assert session.status_code == 200
     assert [item["role"] for item in session.json()["messages"]] == [

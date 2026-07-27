@@ -28,6 +28,7 @@ from core.cancellation import (
 )
 from core.observability import (
     RunContext,
+    RunEventEmitter,
     bind_run_context,
     current_run_context,
     reset_run_context,
@@ -147,16 +148,24 @@ class AgentGraph:
             {"role": "user", "content": user_input},
         ]
         cancellation_token = bind_cancellation(cancellation_event)
+        emitter = RunEventEmitter(effective_run_id, progress_callback)
         context_token = bind_run_context(
             RunContext(
                 run_id=effective_run_id,
                 conversation_thread_id=thread_id,
                 checkpoint_thread_id=checkpoint_thread_id,
-                progress_callback=progress_callback,
+                event_emitter=emitter,
                 approval_broker=approval_broker or self.approval_broker,
             )
         )
         try:
+            emitter.emit(
+                {
+                    "type": "run_started",
+                    "conversation_thread_id": thread_id,
+                    "checkpoint_thread_id": checkpoint_thread_id,
+                }
+            )
             raise_if_cancelled()
             state: AgentState = await self.graph.ainvoke(
                 {
@@ -180,6 +189,15 @@ class AgentGraph:
                     "configurable": {"thread_id": checkpoint_thread_id},
                 },
             )
+        except Exception as exc:
+            emitter.emit(
+                {
+                    "type": "run_failed",
+                    "error_type": type(exc).__name__,
+                    "message": str(exc)[:240],
+                }
+            )
+            raise
         finally:
             reset_run_context(context_token)
             reset_cancellation(cancellation_token)
@@ -258,26 +276,38 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
     )
 
     async def manager_node(state: AgentState) -> AgentState:
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "manager"})
         scoped_input = (
             state["user_input"]
             + ProjectCatalog.render_context(state.get("project_context", {}))
         )
-        return {"manager_result": manager.receive(scoped_input)}
+        result = {"manager_result": manager.receive(scoped_input)}
+        if emitter:
+            emitter.emit({"type": "node_finished", "node": "manager"})
+        return result
 
     async def router_node(state: AgentState) -> AgentState:
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "router"})
         decision = router.route_with_context(
             state["user_input"],
             state.get("recent_context"),
         )
-        _safe_emit(
-            (current_run_context().progress_callback if current_run_context() else None),
-            {
+        if emitter:
+            emitter.emit(
+                {
                 "type": "route_decided",
                 "task_type": decision.task_type,
                 "agent": decision.agent_name,
                 "reason": decision.reason,
-            },
-        )
+                }
+            )
+            emitter.emit({"type": "node_finished", "node": "router"})
         return {
             "task_type": decision.task_type,
             "selected_agent": decision.agent_name,
@@ -285,12 +315,15 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         }
 
     async def planner_node(state: AgentState) -> AgentState:
-        return {
-            "execution_plan": build_execution_plan(
-                state["user_input"],
-                state["task_type"],
-            )
-        }
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "planner"})
+        plan = build_execution_plan(state["user_input"], state["task_type"])
+        if emitter:
+            emitter.emit({"type": "plan_ready", "plan": plan})
+            emitter.emit({"type": "node_finished", "node": "planner"})
+        return {"execution_plan": plan}
 
     async def run_specialist(state: AgentState) -> AgentState:
         selected = state["selected_agent"]
@@ -303,6 +336,9 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         )
         iteration = int(state.get("iteration", 0)) + 1
         run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": selected})
         callback = (
             run_context.progress_callback
             if run_context is not None
@@ -372,7 +408,7 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
             }
         result["route_reason"] = state["route_reason"]
         result["context_stats"] = bundle.stats.as_dict()
-        return {
+        node_result = {
             "memory_context": bundle.long_term_memories,
             "context_stats": bundle.stats.as_dict(),
             "final_result": result,
@@ -386,26 +422,36 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
                 },
             ],
         }
+        if emitter:
+            emitter.emit({"type": "node_finished", "node": selected})
+        return node_result
 
     async def verifier_node(state: AgentState) -> AgentState:
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "verifier"})
         verification = verify_execution(
             state["execution_plan"],
             state["final_result"],
             state["iteration"],
         )
-        run_context = current_run_context()
-        callback = run_context.progress_callback if run_context else None
-        _safe_emit(
-            callback,
-            {
-                "type": "verification",
+        if emitter:
+            emitter.emit(
+                {
+                "type": "verification_completed",
                 "iteration": state["iteration"],
                 **verification,
-            },
-        )
+                }
+            )
+            emitter.emit({"type": "node_finished", "node": "verifier"})
         return {"verification": verification}
 
     async def finalize_node(state: AgentState) -> AgentState:
+        run_context = current_run_context()
+        emitter = run_context.event_emitter if run_context else None
+        if emitter:
+            emitter.emit({"type": "node_started", "node": "finalize"})
         result = dict(state["final_result"])
         verification = state["verification"]
         if verification["status"] == "incomplete":
@@ -414,16 +460,17 @@ def build_graph(settings: Settings | None = None) -> AgentGraph:
         result["execution_trace"] = state.get("execution_trace", [])
         result["verification"] = verification
         result["iterations"] = state["iteration"]
-        _safe_emit(
-            (current_run_context().progress_callback if current_run_context() else None),
-            {
+        if emitter:
+            emitter.emit({"type": "node_finished", "node": "finalize"})
+            emitter.emit(
+                {
                 "type": "run_summary",
                 "agent": state["selected_agent"],
                 "status": result.get("status"),
                 "iterations": state["iteration"],
                 "verification_status": verification.get("status"),
-            },
-        )
+                }
+            )
         return {"final_result": result}
 
     builder = StateGraph(AgentState)

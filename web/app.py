@@ -35,11 +35,9 @@ from attachments.store import AttachmentStore
 from capabilities.manager import CapabilityManager
 from config.settings import Settings, get_settings
 from core.approval import ApprovalBroker
-from core.autonomy import build_execution_plan
 from core.cancellation import AgentRunCancelled
 from core.graph import AgentGraph, build_graph
 from core.projects import ProjectCatalog
-from core.router import AgentRouter
 from mobile.connector.qwen_asr import transcribe_audio
 from web.auth import (
     generate_session_token,
@@ -885,51 +883,9 @@ def create_app(
         encoder = EventEncoder()
         runtime = request.app.state.container.runtime
         incoming_messages = _plain_messages(payload)
-        recent_context = runtime.context_engine.recent_messages(
-            payload.thread_id,
-            incoming_messages,
-        )[:-1]
-        route = AgentRouter().route_with_context(user_input, recent_context)
-        preview_plan = build_execution_plan(user_input, route.task_type)
         message_id = str(uuid4())
 
         def event_stream():
-            yield encoder.encode(
-                RunStartedEvent(
-                    thread_id=payload.thread_id,
-                    run_id=payload.run_id,
-                    parent_run_id=payload.parent_run_id,
-                )
-            )
-            yield encoder.encode(StepStartedEvent(step_name="manager"))
-            yield encoder.encode(
-                CustomEvent(
-                    name="bigbox.workflow",
-                    value={"step": "manager", "state": "active"},
-                )
-            )
-            yield encoder.encode(StepFinishedEvent(step_name="manager"))
-            yield encoder.encode(StepStartedEvent(step_name="router"))
-            yield encoder.encode(
-                CustomEvent(
-                    name="bigbox.routing",
-                    value={
-                        "task_type": route.task_type,
-                        "selected_agent": route.agent_name,
-                        "reason": route.reason,
-                    },
-                )
-            )
-            yield encoder.encode(StepFinishedEvent(step_name="router"))
-            yield encoder.encode(StepStartedEvent(step_name="planner"))
-            yield encoder.encode(
-                CustomEvent(
-                    name="bigbox.plan",
-                    value=preview_plan,
-                )
-            )
-            yield encoder.encode(StepFinishedEvent(step_name="planner"))
-            yield encoder.encode(StepStartedEvent(step_name=route.agent_name))
             cancellation_event = Event()
             with active_runs_lock:
                 active_runs[payload.run_id] = cancellation_event
@@ -964,10 +920,57 @@ def create_app(
                     progress = progress_events.get()
                     if progress.get("type") == "_workflow_finished":
                         break
+                    event_type = progress.get("type")
+                    if event_type == "run_started":
+                        yield encoder.encode(
+                            RunStartedEvent(
+                                thread_id=payload.thread_id,
+                                run_id=payload.run_id,
+                                parent_run_id=payload.parent_run_id,
+                            )
+                        )
+                        continue
+                    if event_type == "node_started":
+                        yield encoder.encode(
+                            StepStartedEvent(step_name=progress["node"])
+                        )
+                        continue
+                    if event_type == "node_finished":
+                        yield encoder.encode(
+                            StepFinishedEvent(step_name=progress["node"])
+                        )
+                        continue
+                    if event_type == "route_decided":
+                        yield encoder.encode(
+                            CustomEvent(
+                                name="bigbox.routing",
+                                value={
+                                    **progress,
+                                    "selected_agent": progress["agent"],
+                                },
+                            )
+                        )
+                        continue
+                    if event_type == "plan_ready":
+                        yield encoder.encode(
+                            CustomEvent(
+                                name="bigbox.plan",
+                                value=progress["plan"],
+                            )
+                        )
+                        continue
+                    if event_type == "verification_completed":
+                        yield encoder.encode(
+                            CustomEvent(
+                                name="bigbox.verification",
+                                value=progress,
+                            )
+                        )
+                        continue
                     event_name = {
                         "approval_required": "bigbox.approval_request",
                         "approval_resolved": "bigbox.approval_resolved",
-                    }.get(progress.get("type"), "bigbox.progress")
+                    }.get(event_type, "bigbox.progress")
                     yield encoder.encode(
                         CustomEvent(name=event_name, value=progress)
                     )
@@ -976,20 +979,6 @@ def create_app(
                     raise result_box["error"]
                 state = result_box["state"]
                 public_state = _serialize_state(state)
-                yield encoder.encode(
-                    StepFinishedEvent(step_name=route.agent_name)
-                )
-                yield encoder.encode(StepStartedEvent(step_name="verifier"))
-                yield encoder.encode(
-                    CustomEvent(
-                        name="bigbox.verification",
-                        value={
-                            **state.get("verification", {}),
-                            "iteration": state.get("iteration", 0),
-                        },
-                    )
-                )
-                yield encoder.encode(StepFinishedEvent(step_name="verifier"))
                 yield encoder.encode(StateSnapshotEvent(snapshot=public_state))
                 yield encoder.encode(
                     TextMessageStartEvent(

@@ -58,6 +58,12 @@ def test_graph_emits_route_decision_before_run_summary(tmp_path: Path):
     assert route_index < summary_index
     assert events[route_index]["agent"]
     assert events[route_index]["reason"]
+    assert [event["sequence"] for event in events] == list(
+        range(1, len(events) + 1)
+    )
+    assert all(event["schema_version"] == 1 for event in events)
+    assert all(event["run_id"] for event in events)
+    assert all(event["timestamp"] for event in events)
 
 
 def test_runtime_only_approval_context_does_not_enter_graph_state(tmp_path):
@@ -275,3 +281,63 @@ def test_graph_sync_wrapper_rejects_running_event_loop(tmp_path):
             runtime.invoke("不要这样调用")
 
     asyncio.run(misuse_sync_api())
+
+
+def test_graph_events_match_final_route_and_plan_and_ignore_observer_errors(tmp_path):
+    events = []
+
+    def observer(event):
+        events.append(event)
+        if event["type"] == "node_started":
+            raise RuntimeError("observer failure")
+
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+
+    state = runtime.invoke("写一个产品计划", progress_callback=observer)
+
+    route = next(event for event in events if event["type"] == "route_decided")
+    plan = next(event for event in events if event["type"] == "plan_ready")
+    assert route["task_type"] == state["task_type"]
+    assert route["agent"] == state["selected_agent"]
+    assert route["reason"] == state["route_reason"]
+    assert plan["plan"] == state["execution_plan"]
+
+
+def test_concurrent_runs_have_independent_event_sequences(tmp_path):
+    runtime = build_graph(
+        Settings(
+            _env_file=None,
+            llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data",
+        )
+    )
+    events_a = []
+    events_b = []
+
+    async def run_both():
+        await asyncio.gather(
+            runtime.ainvoke(
+                "请求A",
+                run_id="event-a",
+                progress_callback=events_a.append,
+            ),
+            runtime.ainvoke(
+                "请求B",
+                run_id="event-b",
+                progress_callback=events_b.append,
+            ),
+        )
+
+    asyncio.run(run_both())
+
+    for run_id, events in (("event-a", events_a), ("event-b", events_b)):
+        assert {event["run_id"] for event in events} == {run_id}
+        assert [event["sequence"] for event in events] == list(
+            range(1, len(events) + 1)
+        )

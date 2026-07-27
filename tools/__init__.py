@@ -7,10 +7,18 @@ from .factory_tool import FactoryDroidTool
 from .file_tool import FileTool
 from .kimi_tool import KimiCodeTool
 from .registry import ToolRegistry
+from .risk import (
+    UNKNOWN_TOOL_RISK,
+    ToolRisk,
+    ToolRiskResolver,
+    resolve_tool_risk,
+    set_tool_risk,
+)
 from .search_tool import SearchTool
 from .web_tool import read_web_page
 
 __all__ = [
+    "UNKNOWN_TOOL_RISK",
     "CursorCloudTool",
     "ExternalAPITool",
     "FactoryDroidTool",
@@ -18,7 +26,11 @@ __all__ = [
     "KimiCodeTool",
     "SearchTool",
     "ToolRegistry",
+    "ToolRisk",
+    "ToolRiskResolver",
     "build_agent_tools",
     "build_workspace_tools",
     "read_web_page",
+    "resolve_tool_risk",
+    "set_tool_risk",
 ]

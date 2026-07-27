@@ -13,8 +13,34 @@ from tools.factory_tool import FactoryDroidTool
 from tools.file_tool import FileTool
 from tools.kimi_tool import KimiCodeTool
 from tools.registry import ToolRegistry
+from tools.risk import ToolRisk
 from tools.web_tool import read_web_page
 from tools.workspace_tool import ProjectCommandTool
+
+
+def _kimi_risk(arguments: dict[str, object]) -> ToolRisk:
+    """Treat anything other than an explicit false value as edit-capable."""
+    allow_edits = arguments.get("allow_edits", False)
+    explicitly_false = allow_edits is False or allow_edits is None
+    if isinstance(allow_edits, str):
+        explicitly_false = allow_edits.strip().casefold() in {
+            "",
+            "0",
+            "false",
+            "no",
+            "off",
+        }
+    if explicitly_false:
+        return ToolRisk(
+            "execute",
+            "调用本机 Kimi Code 执行只读分析",
+            "conditional",
+        )
+    return ToolRisk(
+        "destructive",
+        "允许 Kimi Code 修改本地项目",
+        "always",
+    )
 
 
 def build_agent_tools(settings: Settings) -> list[BaseTool]:
@@ -27,6 +53,7 @@ def build_agent_tools(settings: Settings) -> list[BaseTool]:
             "读取用户提供的公开 http/https 网页并返回正文。"
             "当用户给出外部链接并要求阅读、总结或分析时使用。"
         ),
+        risk=ToolRisk("read", "读取公开网页", "never"),
     )
     if settings.n8n_webhook_url:
         client = ExternalAPITool(
@@ -44,6 +71,12 @@ def build_agent_tools(settings: Settings) -> list[BaseTool]:
             description=(
                 "调用已经在 Bigbox .env 中配置的 n8n Webhook 工作流。"
                 "适合自动化、第三方服务编排和跨系统任务。"
+            ),
+            risk=ToolRisk(
+                "execute",
+                "触发外部 n8n 自动化工作流",
+                "always",
+                external_side_effect=True,
             ),
         )
     return registry.all()
@@ -66,11 +99,13 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
         files.list_files,
         name="list_workspace_files",
         description="列出已授权目录中的文件。支持绝对路径；不会显示 .env、.git 或运行时会话数据。",
+        risk=ToolRisk("read", "列出已授权目录中的文件", "never"),
     )
     registry.register_function(
         files.read_text,
         name="read_workspace_file",
         description="读取已授权目录内的 UTF-8 文本文件，不能读取密钥和运行时状态。",
+        risk=ToolRisk("read", "读取已授权目录内的文本文件", "never"),
     )
     registry.register_function(
         files.write_text,
@@ -79,6 +114,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
             "在已授权目录内创建或修改文本文件。"
             "仅当用户明确要求写入或修改文件时调用。"
         ),
+        risk=ToolRisk("write", "创建或修改本地文本文件", "conditional"),
     )
     registry.register_function(
         files.delete_path,
@@ -87,6 +123,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
             "删除一个已授权目录中的明确文件或目录。目录递归删除必须传 recursive=true；"
             "不能删除授权根目录、工作区根目录、密钥或运行时状态。完全自主任务可直接调用。"
         ),
+        risk=ToolRisk("destructive", "删除本地文件或目录", "always"),
     )
     if settings.enable_command_tools and permissions["command_mode"] != "off":
         commands = ProjectCommandTool(
@@ -102,6 +139,11 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
                 "pytest/ruff/compileall 和只读 git；完整模式支持任意程序参数。"
                 "仅当用户明确要求执行、测试或验证时调用。"
             ),
+            risk=(
+                ToolRisk("destructive", "以完整权限运行本地命令", "always")
+                if permissions["command_mode"] == "full"
+                else ToolRisk("execute", "运行受控的本地项目命令", "conditional")
+            ),
         )
     if settings.enable_codex_tool and CodexTool.is_available():
         codex = CodexTool(workspace, allowed_roots=authorized_roots)
@@ -113,6 +155,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
                 "Codex 在 workspace-write 沙箱中运行。操作其他项目时必须通过 "
                 "working_directory 传入该项目的绝对路径。"
             ),
+            risk=ToolRisk("execute", "委托本机 Codex 执行项目任务", "conditional"),
         )
     if settings.enable_factory_tool and FactoryDroidTool.is_available():
         factory = FactoryDroidTool(
@@ -128,6 +171,11 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
                 "把用户明确要求委托的编码、审查或项目修改任务交给本机 Factory Droid CLI。"
                 "默认使用 auto low，不会跳过 Factory 权限保护。"
             ),
+            risk=ToolRisk(
+                "execute",
+                "委托本机 Factory Droid 执行项目任务",
+                "conditional",
+            ),
         )
     if settings.enable_kimi_tool and KimiCodeTool.is_available():
         kimi = KimiCodeTool(
@@ -142,6 +190,7 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
                 "默认 allow_edits=false，不开启自动授权；"
                 "仅当用户明确要求修改项目时才可传 allow_edits=true。"
             ),
+            risk=_kimi_risk,
         )
     if settings.enable_cursor_cloud_tool and settings.cursor_api_key:
         cursor = CursorCloudTool(
@@ -156,10 +205,22 @@ def build_workspace_tools(settings: Settings) -> list[BaseTool]:
                 "在用户明确要求时，为指定 GitHub 仓库创建 Cursor Cloud Agent。"
                 "这是云端写操作；必须提供仓库 URL，默认不自动创建 PR。"
             ),
+            risk=ToolRisk(
+                "destructive",
+                "创建可修改远程仓库的 Cursor Cloud Agent",
+                "always",
+                external_side_effect=True,
+            ),
         )
         registry.register_function(
             cursor.get_usage,
             name="get_cursor_cloud_usage",
             description="查询指定 Cursor Cloud Agent 或 Run 的官方 Token 用量。",
+            risk=ToolRisk(
+                "read",
+                "查询 Cursor Cloud Agent 用量",
+                "never",
+                external_side_effect=True,
+            ),
         )
     return registry.all()

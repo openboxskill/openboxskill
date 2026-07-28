@@ -27,6 +27,34 @@ def test_discovers_and_persists_skill_toggle(tmp_path: Path):
     assert skill["name"] == "Demo Skill"
     assert updated["enabled"] is False
     assert manager.snapshot()["skills"][0]["enabled"] is False
+    assert manager.enabled_skills() == []
+
+
+def test_default_roots_discover_cursor_skills(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    home = tmp_path / "home"
+    skill = home / ".cursor" / "skills" / "fetch-wechat-article"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\n"
+        "name: fetch-wechat-article\n"
+        "description: Fetch WeChat public account articles\n"
+        "---\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    manager = CapabilityManager(
+        tmp_path / "capabilities.json",
+        runtime_workspace=tmp_path,
+    )
+
+    discovered = manager.snapshot()["skills"]
+
+    assert [item["name"] for item in discovered] == ["fetch-wechat-article"]
+    assert discovered[0]["path"] == str(skill.resolve())
 
 
 def test_mcp_crud_masks_environment_and_creates_backup(tmp_path: Path):

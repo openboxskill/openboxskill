@@ -40,6 +40,7 @@ class CapabilityManager:
                 or [
                     Path.home() / ".codex" / "skills",
                     Path.home() / ".agents" / "skills",
+                    Path.home() / ".cursor" / "skills",
                 ]
             )
         ]
@@ -77,6 +78,14 @@ class CapabilityManager:
                 }
             )
         return servers
+
+    def enabled_skills(self) -> list[dict[str, Any]]:
+        """Return globally enabled Skills discovered for the current user."""
+        return [
+            skill
+            for skill in self.snapshot()["skills"]
+            if skill["enabled"]
+        ]
 
     def update_permissions(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Persist validated local file and command authorization."""

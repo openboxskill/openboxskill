@@ -479,10 +479,27 @@ class FinanceAgent(BaseAgent):
 - `read_web_page`
 - `call_n8n_webhook`（配置 `N8N_WEBHOOK_URL` 后）
 - `mcp__<server>__<tool>`（能力中心中 MCP server 完成真实 initialize 后）
+- `fetch_wechat_article`（发现并启用受信的 `fetch-wechat-article` Skill 后）
 
 项目命令不经过 shell，只允许工作区 Python 脚本、pytest、Ruff、compileall 与只读 Git
 命令。文件工具禁止访问 `.env`、`.git` 和 Context Engine 会话数据。Codex 使用
 `workspace-write` 沙箱运行；写入和执行类工具只提供给 Work Agent。
+
+### 用户级 Skills 与跨会话能力
+
+Bigbox 从当前用户的 `.codex/skills`、`.agents/skills` 和 `.cursor/skills` 扫描 Skill。
+启停状态写入 `%APPDATA%\Bigbox-AI-Agent\config\capabilities.json`，因此不属于某个
+聊天会话；当前会话、新建会话和应用重启后读取的是同一份能力清单。能力中心修改 Skill
+状态后会自动重建运行时，下一轮请求立即生效。
+
+Skill 被扫描到不等于其中的任意脚本都会执行。Bigbox 只为具有受信适配器的 Skill 注册
+工具；适配器固定脚本入口、参数、域名、超时、输出上限和风险等级。当前
+`fetch-wechat-article` 适配器只允许读取 `https://mp.weixin.qq.com/s/...`，使用参数数组
+调用本机 Node，不经过 shell。未知 Skill 仍可在能力中心查看和启停，但不会自动获得代码
+执行权限。
+
+运行时的工具目录是用户级的；每轮 `allowed_tools` 只是根据当前请求签发的最小权限 Grant，
+不会改变能力是否已安装。
 
 Kimi Code 默认保留 CLI 自身的权限确认，不开启自动授权。只有用户明确要求修改项目，
 且工具调用传入 `allow_edits=true` 时才启用 `--auto`；集成不会使用 `--yolo`。

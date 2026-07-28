@@ -18,7 +18,10 @@ def test_legacy_prototype_is_not_a_formal_package_or_cli() -> None:
     assert "scripts" not in project["project"]
     assert not list((ROOT / "src" / "bigbox_agent").glob("*.py"))
     assert (ROOT / "archive" / "bigbox_agent_v0" / "README.md").is_file()
-    assert project["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests"]
+    assert project["tool"]["pytest"]["ini_options"]["testpaths"] == [
+        "tests",
+        "mobile/relay/tests",
+    ]
 
 
 def test_pyinstaller_artifact_is_versioned_and_bundles_version_source() -> None:
@@ -34,7 +37,7 @@ def test_smoke_test_is_deterministic_and_offline(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    artifact = tmp_path / "Bigbox-AI-Agent-0.7.0"
+    artifact = tmp_path / "Bigbox-AI-Agent-0.8.0"
     artifact.mkdir()
     (artifact / f"{artifact.name}.exe").write_bytes(b"binary")
     observed = {}
@@ -42,6 +45,24 @@ def test_smoke_test_is_deterministic_and_offline(
     def fake_run(arguments, **kwargs):
         observed["arguments"] = arguments
         observed["kwargs"] = kwargs
+        report = Path(arguments[arguments.index("--runtime-smoke-report") + 1])
+        runtime_root = Path(kwargs["env"]["BIGBOX_MEMORY_DIR"]).parent
+        report.write_text(
+            json.dumps(
+                {
+                    "app_version": "0.8.0",
+                    "llm_provider": "local",
+                    "active_provider": "local",
+                    "memory_backend": "local",
+                    "knowledge_vector_enabled": False,
+                    "enable_mcp_tools": False,
+                    "bigbox_memory_dir": str(
+                        (runtime_root / "memory").resolve()
+                    ),
+                }
+            ),
+            encoding="utf-8",
+        )
 
     monkeypatch.setattr(build_release, "_run", fake_run)
 
@@ -50,27 +71,27 @@ def test_smoke_test_is_deterministic_and_offline(
     assert observed["arguments"][-2:] == ["--once", "只回复 release-smoke"]
     assert observed["kwargs"]["env"]["LLM_PROVIDER"] == "local"
     assert observed["kwargs"]["env"]["ENABLE_MCP_TOOLS"] == "false"
-    assert observed["kwargs"]["env"]["ENABLE_MEMPALACE"] == "false"
-    assert observed["kwargs"]["env"]["ENABLE_QDRANT_KNOWLEDGE"] == "false"
+    assert observed["kwargs"]["env"]["MEMORY_BACKEND"] == "local"
+    assert observed["kwargs"]["env"]["KNOWLEDGE_VECTOR_ENABLED"] == "false"
 
 
 def test_manifest_records_relative_paths_sizes_and_hashes(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    artifact = tmp_path / "Bigbox-AI-Agent-0.7.0"
+    artifact = tmp_path / "Bigbox-AI-Agent-0.8.0"
     nested = artifact / "_internal"
     nested.mkdir(parents=True)
     payload = b"release-contract"
     target = nested / "payload.bin"
     target.write_bytes(payload)
-    monkeypatch.setattr(build_release, "APP_VERSION", "0.7.0")
+    monkeypatch.setattr(build_release, "APP_VERSION", "0.8.0")
 
     manifest = build_release.file_manifest(artifact, "a" * 40)
 
     assert manifest["schema_version"] == 1
     assert manifest["artifact"] == artifact.name
-    assert manifest["version"] == "0.7.0"
+    assert manifest["version"] == "0.8.0"
     assert manifest["git_sha"] == "a" * 40
     assert manifest["files"] == [
         {
@@ -82,7 +103,7 @@ def test_manifest_records_relative_paths_sizes_and_hashes(
 
 
 def test_written_manifest_is_valid_json(tmp_path: Path, monkeypatch) -> None:
-    artifact = tmp_path / "Bigbox-AI-Agent-0.7.0"
+    artifact = tmp_path / "Bigbox-AI-Agent-0.8.0"
     artifact.mkdir()
     (artifact / "app.exe").write_bytes(b"binary")
     monkeypatch.setattr(build_release, "RELEASE_ROOT", tmp_path)
@@ -90,5 +111,5 @@ def test_written_manifest_is_valid_json(tmp_path: Path, monkeypatch) -> None:
     path = build_release.write_manifest(artifact, "b" * 40)
     payload = json.loads(path.read_text(encoding="utf-8"))
 
-    assert path.name == "Bigbox-AI-Agent-0.7.0.MANIFEST.json"
+    assert path.name == "Bigbox-AI-Agent-0.8.0.MANIFEST.json"
     assert payload["files"][0]["path"] == "app.exe"

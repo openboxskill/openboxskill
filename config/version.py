@@ -32,11 +32,14 @@ def _development_version() -> str:
 
 
 def get_app_version() -> str:
-    """Prefer installed metadata, then source/bundle pyproject, then unknown."""
+    """Prefer bundled/source pyproject, then installed metadata, then unknown."""
+    development = _development_version()
+    if development != UNKNOWN_VERSION:
+        return development
     try:
         return version(PACKAGE_NAME)
     except PackageNotFoundError:
-        return _development_version()
+        return UNKNOWN_VERSION
 
 
 APP_VERSION = get_app_version()

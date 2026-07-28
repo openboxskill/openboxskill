@@ -108,7 +108,7 @@ def test_final_response_failure_falls_back_to_verified_draft(tmp_path):
     assert event["success"] is False
 
 
-def test_final_response_stream_emits_each_visible_chunk_and_aggregates_usage(tmp_path):
+def test_final_response_stream_validates_before_emitting_and_aggregates_usage(tmp_path):
     class Model:
         async def astream(self, _messages):
             yield AIMessageChunk(content="最终")
@@ -137,7 +137,7 @@ def test_final_response_stream_emits_each_visible_chunk_and_aggregates_usage(tmp
 
     assert mode == "stream"
     assert message.content == "最终 答复"
-    assert deltas == ["最终", " 答复"]
+    assert deltas == ["最终 答复"]
     event = json.loads(usage_path.read_text(encoding="utf-8"))
     assert event["success"] is True
     assert event["input_tokens"] == 8
@@ -176,7 +176,7 @@ def test_streaming_unsupported_falls_back_before_emitting_content(tmp_path):
     assert deltas == ["单块答复"]
 
 
-def test_stream_failure_after_delta_is_not_replaced_by_draft(tmp_path):
+def test_stream_failure_before_validation_falls_back_without_partial_claims(tmp_path):
     class Model:
         async def astream(self, _messages):
             yield AIMessageChunk(content="已经发送")
@@ -186,20 +186,45 @@ def test_stream_failure_after_delta_is_not_replaced_by_draft(tmp_path):
     usage_path = tmp_path / "usage.jsonl"
     composer = FinalResponseComposer(Model(), "qwen", UsageManager(usage_path))
 
-    with pytest.raises(RuntimeError, match="stream interrupted"):
-        asyncio.run(
-            composer.stream(
-                request="分析问题",
-                task_type="analysis",
-                outcome=_outcome("不得补发"),
-                verification={"status": "complete", "reason": "证据充足"},
-                on_delta=deltas.append,
-            )
+    message, mode = asyncio.run(
+        composer.stream(
+            request="分析问题",
+            task_type="analysis",
+            outcome=_outcome("有证据的草稿"),
+            verification={"status": "complete", "reason": "证据充足"},
+            on_delta=deltas.append,
         )
+    )
 
-    assert deltas == ["已经发送"]
+    assert message.content == "有证据的草稿"
+    assert mode == "stream_fallback"
+    assert deltas == ["有证据的草稿"]
     event = json.loads(usage_path.read_text(encoding="utf-8"))
     assert event["success"] is False
+
+
+def test_model_cannot_add_unsupported_deployment_claim(tmp_path):
+    class Model:
+        async def ainvoke(self, _messages):
+            return AIMessage(content="代码修复完成，并且已经部署到生产环境。")
+
+    composer = FinalResponseComposer(
+        Model(),
+        "qwen",
+        UsageManager(tmp_path / "usage.jsonl"),
+    )
+
+    content, mode = asyncio.run(
+        composer.compose(
+            request="修复代码",
+            task_type="coding",
+            outcome=_outcome("代码检查完成，测试通过。"),
+            verification={"status": "complete", "reason": "本地测试通过"},
+        )
+    )
+
+    assert content == "代码检查完成，测试通过。"
+    assert mode == "claim_fallback"
 
 
 def test_final_response_does_not_swallow_cooperative_cancellation(tmp_path):

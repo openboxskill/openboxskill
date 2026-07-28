@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     approval_timeout_seconds: float = Field(default=120.0, ge=5.0, le=3600.0)
     approval_mode: Literal["gate", "auto_deny"] = "gate"
     checkpoint_enabled: bool = True
+    action_ledger_enabled: bool = True
     checkpoint_retention_days: int = Field(default=14, ge=1, le=365)
     checkpoint_keep_runs_per_thread: int = Field(default=20, ge=1, le=500)
     router_mode: Literal["rule", "shadow", "llm"] = "shadow"

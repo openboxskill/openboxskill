@@ -27,7 +27,7 @@ def test_project_and_runtime_versions_match(monkeypatch) -> None:
         lambda _package: project["project"]["version"],
     )
 
-    assert project["project"]["version"] == "0.7.0"
+    assert project["project"]["version"] == "0.8.0"
     assert version_module.get_app_version() == project["project"]["version"]
 
 
@@ -43,7 +43,7 @@ def test_version_falls_back_to_pyproject_when_metadata_is_missing(
 
     monkeypatch.setattr(version_module, "version", missing)
 
-    assert version_module.get_app_version() == "0.7.0"
+    assert version_module.get_app_version() == "0.8.0"
 
 
 def test_version_has_explicit_last_resort(monkeypatch) -> None:
@@ -69,10 +69,12 @@ def test_windows_ci_matches_local_baseline_commands() -> None:
     assert '"3.13"' in workflow
     assert "python -m ruff check ." in workflow
     assert (
-        "core agents config memory tools context capabilities web usage evals"
+        "core agents config memory tools context capabilities web usage evals mobile"
         in workflow
     )
     assert "python -m pytest -q" in workflow
+    assert "python -m pytest -q mobile/relay/tests" in workflow
+    assert "python -m evals.runner --mode rule --strict" in workflow
 
 
 def test_ci_uses_current_hardened_action_contract() -> None:

@@ -109,13 +109,14 @@ def test_real_stdio_discovery_call_error_env_allowlist_and_shutdown(
     assert _text(leaked) == "false"
     assert _text(explicit) == "true"
 
+    secret = "sk-" + "123456789012345678901234"
     failed = bridge.call_tool(
         by_suffix["fail"].name,
-        {"message": "sk-123456789012345678901234"},
+        {"message": secret},
     )
     assert failed["ok"] is False
     assert failed["error_type"] == "MCPToolError"
-    assert "sk-123456789012345678901234" not in str(failed)
+    assert secret not in str(failed)
     assert "[REDACTED]" in str(failed)
     with pytest.raises(RuntimeError, match="MCPToolError"):
         by_suffix["fail"].invoke({"message": "fail closed"})
@@ -157,16 +158,23 @@ def test_runtime_container_reset_closes_configured_mcp_process(tmp_path):
 
     async def exercise():
         await container.start()
+        original_runtime = container.runtime
         names = container.runtime.capabilities["work_agent"]
         assert any(name.startswith("mcp__runtime_demo__") for name in names)
         pid = int(pid_file.read_text(encoding="ascii"))
         assert _pid_exists(pid)
-        await container.reset()
-        assert container._runtime is None
-        return pid
+        transition = await container.reset(reason="mcp_test")
+        assert transition["status"] == "applied"
+        assert transition["generation"] == 2
+        assert container.runtime is not original_runtime
+        assert _wait_for_exit(pid)
+        replacement_pid = int(pid_file.read_text(encoding="ascii"))
+        await container.shutdown()
+        return pid, replacement_pid
 
-    pid = asyncio.run(exercise())
+    pid, replacement_pid = asyncio.run(exercise())
     assert _wait_for_exit(pid)
+    assert _wait_for_exit(replacement_pid)
 
 
 class _FakeSession:

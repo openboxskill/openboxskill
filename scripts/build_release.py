@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,21 @@ def assert_clean_worktree() -> None:
 def verify_source() -> None:
     commands = [
         [sys.executable, "-m", "pytest", "-q"],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "mobile/relay/tests",
+        ],
+        [
+            sys.executable,
+            "-m",
+            "evals.runner",
+            "--mode",
+            "rule",
+            "--strict",
+        ],
         [sys.executable, "-m", "ruff", "check", "."],
         [
             sys.executable,
@@ -81,6 +97,7 @@ def verify_source() -> None:
             "web",
             "usage",
             "evals",
+            "mobile",
         ],
     ]
     for command in commands:
@@ -128,25 +145,48 @@ def smoke_test(artifact: Path) -> None:
     executable = artifact / f"{artifact.name}.exe"
     if not executable.is_file():
         raise RuntimeError(f"Packaged executable is missing: {executable}")
-    smoke_env = os.environ.copy()
-    smoke_env.update(
-        {
-            "ENABLE_MCP_TOOLS": "false",
-            "ENABLE_MEMPALACE": "false",
-            "ENABLE_QDRANT_KNOWLEDGE": "false",
-            "LLM_PROVIDER": "local",
+    with tempfile.TemporaryDirectory(prefix="bigbox-release-smoke-") as temporary:
+        runtime_root = Path(temporary).resolve()
+        report = runtime_root / "runtime-settings.json"
+        smoke_env = os.environ.copy()
+        smoke_env.update(
+            {
+                "ENABLE_MCP_TOOLS": "false",
+                "MEMORY_BACKEND": "local",
+                "KNOWLEDGE_VECTOR_ENABLED": "false",
+                "LLM_PROVIDER": "local",
+                "BIGBOX_MEMORY_DIR": str(runtime_root / "memory"),
+                "USAGE_LOG_PATH": str(runtime_root / "usage.jsonl"),
+                "AGENT_WORKSPACE": str(ROOT),
+            }
+        )
+        _run(
+            [
+                str(executable),
+                "--runtime-smoke-report",
+                str(report),
+                "--once",
+                "只回复 release-smoke",
+            ],
+            timeout=180,
+            capture=True,
+            env=smoke_env,
+        )
+        actual = json.loads(report.read_text(encoding="utf-8"))
+        expected = {
+            "app_version": APP_VERSION,
+            "llm_provider": "local",
+            "active_provider": "local",
+            "memory_backend": "local",
+            "knowledge_vector_enabled": False,
+            "enable_mcp_tools": False,
+            "bigbox_memory_dir": str((runtime_root / "memory").resolve()),
         }
-    )
-    _run(
-        [
-            str(executable),
-            "--once",
-            "只回复 release-smoke",
-        ],
-        timeout=180,
-        capture=True,
-        env=smoke_env,
-    )
+        if actual != expected:
+            raise RuntimeError(
+                "Packaged runtime ignored release smoke settings: "
+                f"expected={expected!r}, actual={actual!r}"
+            )
 
 
 def file_manifest(artifact: Path, commit: str) -> dict[str, Any]:

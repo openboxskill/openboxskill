@@ -20,5 +20,8 @@ service exposes only `127.0.0.1:8100`; Nginx owns the public HTTPS endpoint.
 The relay has a separate Docker network and no access to `market-data-net`.
 Opaque message envelopes are stored in SQLite on the `bigbox-relay-data`
 volume. Encrypted attachments use the same persistent volume, support resumable
-1 MiB chunks, and are limited to 500 MB. The recipient deletes each cloud blob
-only after Bigbox has produced and published its encrypted response.
+1 MiB chunks, and are limited to 500 MB each. Blob reservations also have
+per-party and total quotas, expire by TTL, and are removed on startup and by a
+periodic cleanup loop. `/ready` verifies the blob directory is writable and has
+the configured disk headroom. The recipient deletes each cloud blob only after
+Bigbox has produced and published its encrypted response.

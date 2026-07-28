@@ -35,10 +35,12 @@ def create_chat_router(services: AppServices) -> APIRouter:
 
     @router.post("/api/chat")
     async def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
+        lease = None
         try:
             prepared_attachments = attachment_store.prepare(payload.attachment_ids[:8])
             project_context = project_catalog.normalize_context(payload.project_context)
-            runtime = request.app.state.container.runtime
+            lease = await request.app.state.container.acquire_runtime()
+            runtime = lease.runtime
             incoming_message = {
                 "id": str(uuid4()),
                 "role": "user",
@@ -72,6 +74,9 @@ def create_chat_router(services: AppServices) -> APIRouter:
                 status_code=502,
                 detail=f"Agent workflow failed: {type(exc).__name__}",
             ) from exc
+        finally:
+            if lease is not None:
+                await request.app.state.container.release_runtime(lease)
 
     @router.post("/api/ag-ui")
     def ag_ui_stream(
@@ -100,13 +105,24 @@ def create_chat_router(services: AppServices) -> APIRouter:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         encoder = EventEncoder()
-        runtime = services.container.runtime
         incoming_messages = _plain_messages(payload)
+
         async def event_stream():
             cancellation_event = Event()
-            run_registry.register(payload.run_id, cancellation_event)
+            lease = None
+            runtime = None
+            registered = False
             workflow: asyncio.Task[None] | None = None
             try:
+                lease = await services.container.acquire_runtime()
+                runtime = lease.runtime
+                run_registry.register(
+                    payload.run_id,
+                    cancellation_event,
+                    runtime=runtime,
+                    generation=lease.generation,
+                )
+                registered = True
                 progress_events = SseEventBuffer(settings.sse_queue_max_events)
                 loop = asyncio.get_running_loop()
                 result_box: dict[str, Any] = {}
@@ -208,7 +224,7 @@ def create_chat_router(services: AppServices) -> APIRouter:
                     )
                 )
             finally:
-                if workflow is not None and not workflow.done():
+                if runtime is not None and workflow is not None and not workflow.done():
                     run_registry.cancel(payload.run_id)
                     runtime.approval_broker.cancel_run(payload.run_id)
                     try:
@@ -218,7 +234,10 @@ def create_chat_router(services: AppServices) -> APIRouter:
                         )
                     except (TimeoutError, asyncio.CancelledError):
                         pass
-                run_registry.pop(payload.run_id)
+                if registered:
+                    run_registry.pop(payload.run_id)
+                if lease is not None:
+                    await services.container.release_runtime(lease)
 
         return StreamingResponse(
             event_stream(),
@@ -234,14 +253,15 @@ def create_chat_router(services: AppServices) -> APIRouter:
         """Request cooperative cancellation for one active AG-UI run."""
         if not run_registry.cancel(run_id):
             raise HTTPException(status_code=404, detail="Active run not found")
-        request_broker = services.container.runtime.approval_broker
+        runtime = run_registry.runtime_for(run_id) or services.container.runtime
+        request_broker = runtime.approval_broker
         request_broker.cancel_run(run_id)
         return {"status": "stopping", "run_id": run_id}
 
     @router.get("/api/runs/{run_id}")
     async def run_status(run_id: str, request: Request) -> dict[str, Any]:
         """Return durable run status without exposing checkpoint payloads."""
-        runtime = services.container.runtime
+        runtime = run_registry.runtime_for(run_id) or services.container.runtime
         status = await runtime.checkpoints.get_status_by_run_id(run_id)
         if status is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -255,8 +275,24 @@ def create_chat_router(services: AppServices) -> APIRouter:
         run_id: str | None = Query(default=None, max_length=200),
     ) -> dict[str, Any]:
         """Return only approvals still pending in this process."""
-        broker = services.container.runtime.approval_broker
-        items = [asdict(item) for item in broker.pending(run_id)]
+        if run_id is not None:
+            runtime = run_registry.runtime_for(run_id) or services.container.runtime
+            brokers = [runtime.approval_broker]
+        else:
+            runtimes = [services.container.runtime, *run_registry.active_runtimes()]
+            brokers = []
+            seen: set[int] = set()
+            for runtime in runtimes:
+                broker = runtime.approval_broker
+                if id(broker) in seen:
+                    continue
+                seen.add(id(broker))
+                brokers.append(broker)
+        items = [
+            asdict(item)
+            for broker in brokers
+            for item in broker.pending(run_id)
+        ]
         return {
             "pending": items,
             "count": len(items),
@@ -271,7 +307,8 @@ def create_chat_router(services: AppServices) -> APIRouter:
         request: Request,
     ) -> dict[str, Any]:
         """Resolve a pending approval with run ownership and conflict checks."""
-        broker = services.container.runtime.approval_broker
+        runtime = run_registry.runtime_for(run_id) or services.container.runtime
+        broker = runtime.approval_broker
         status = broker.resolve_for_run(
             approval_id,
             run_id,

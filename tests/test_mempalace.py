@@ -170,6 +170,34 @@ def test_failed_outbox_event_can_be_retried(monkeypatch, tmp_path):
     assert event["attempts"] == 2
 
 
+def test_transcript_and_outbox_redact_secrets_before_disk(tmp_path):
+    backend = MemPalaceMemory(
+        wing="bigbox-personal",
+        inbox_dir=tmp_path / "inbox",
+        outbox_dir=tmp_path / "outbox",
+        background_ingest=False,
+    )
+    secret = "github_pat_" + "abcdefghijklmnopqrstuvwxyz123456"
+    backend.archive(
+        f"请长期记录这项架构决定，api_key={secret} 只用于迁移期，完成后必须轮换并撤销旧凭据。",
+        "work_agent",
+        {
+            "result": (
+                f"架构决定已形成：Bearer {secret} 不进入记忆侧车，"
+                "迁移完成后执行轮换、撤销和审计。"
+            )
+        },
+    )
+
+    persisted = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    )
+    assert secret not in persisted
+    assert "[REDACTED]" in persisted
+
+
 def test_start_recovers_interrupted_outbox_event(monkeypatch, tmp_path):
     backend = MemPalaceMemory(
         wing="bigbox-personal",

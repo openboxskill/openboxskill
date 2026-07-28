@@ -272,7 +272,7 @@ def test_read_tool_bypasses_broker():
     assert not any(event["type"] == "approval_required" for event in events)
 
 
-def test_unknown_tool_enters_broker():
+def test_unknown_tool_is_denied_by_grant_before_approval():
     broker = ApprovalBroker(timeout_seconds=1)
     events = []
     model = _ToolCallingModel(
@@ -298,10 +298,11 @@ def test_unknown_tool_enters_broker():
         progress_callback=approve,
     )
 
-    required = next(event for event in events if event["type"] == "approval_required")
-    assert required["arguments_preview"]["api_key"] == "[REDACTED]"
+    assert not any(event["type"] == "approval_required" for event in events)
     assert result["tool_trace"][0]["risk_level"] == "execute"
     assert result["tool_trace"][0]["success"] is False
+    assert result["tool_trace"][0]["policy_decision"] == "tool_not_granted"
+    assert "must-not-leak" not in result["tool_trace"][0]["summary"]
 
 
 def test_conditional_tool_without_broker_is_denied():

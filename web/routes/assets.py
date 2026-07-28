@@ -62,8 +62,10 @@ def create_assets_router(services: AppServices) -> APIRouter:
             result = capability_manager.update_permissions(payload.model_dump())
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        await request.app.state.container.reset()
-        return result
+        transition = await request.app.state.container.reset(
+            reason="permissions_changed",
+        )
+        return {**result, "runtime_transition": transition}
 
     @router.put("/api/capabilities/skills/{skill_id}")
     async def toggle_skill(
@@ -78,8 +80,10 @@ def create_assets_router(services: AppServices) -> APIRouter:
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        await request.app.state.container.reset()
-        return result
+        transition = await request.app.state.container.reset(
+            reason="skill_toggled",
+        )
+        return {**result, "runtime_transition": transition}
 
     @router.post("/api/capabilities/mcp", status_code=201)
     async def add_mcp(
@@ -90,8 +94,10 @@ def create_assets_router(services: AppServices) -> APIRouter:
             result = capability_manager.add_mcp_server(payload.model_dump())
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        await request.app.state.container.reset()
-        return result
+        transition = await request.app.state.container.reset(
+            reason="mcp_server_added",
+        )
+        return {**result, "runtime_transition": transition}
 
     @router.put("/api/capabilities/mcp/{server_id}")
     async def update_mcp(
@@ -108,8 +114,10 @@ def create_assets_router(services: AppServices) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        await request.app.state.container.reset()
-        return result
+        transition = await request.app.state.container.reset(
+            reason="mcp_server_updated",
+        )
+        return {**result, "runtime_transition": transition}
 
     @router.delete("/api/capabilities/mcp/{server_id}", status_code=204)
     async def delete_mcp(server_id: str, request: Request) -> None:
@@ -117,7 +125,7 @@ def create_assets_router(services: AppServices) -> APIRouter:
             capability_manager.delete_mcp_server(server_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        await request.app.state.container.reset()
+        await request.app.state.container.reset(reason="mcp_server_deleted")
 
     @router.post("/api/capabilities/mcp/{server_id}/test")
     def test_mcp(server_id: str) -> dict[str, Any]:

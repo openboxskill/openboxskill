@@ -10,6 +10,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from core.trust import redact_data
+
 _SAFE_THREAD_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 
@@ -79,12 +81,13 @@ class SessionStore:
     ) -> dict[str, Any]:
         path = self._path(thread_id)
         temporary = path.with_suffix(".tmp")
+        safe_data = redact_data(data)
         temporary.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2),
+            json.dumps(safe_data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         temporary.replace(path)
-        return data
+        return safe_data
 
     def compare_and_swap_summary(
         self,

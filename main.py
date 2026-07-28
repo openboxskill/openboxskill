@@ -1,4 +1,4 @@
-"""Interactive entry point for Bigbox-AI-Agent v0.1."""
+"""Interactive entry point for Bigbox-AI-Agent."""
 
 from __future__ import annotations
 
@@ -111,6 +111,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Bigbox personal AI operating system")
     parser.add_argument("--once", help="Run one request and exit")
     parser.add_argument(
+        "--runtime-smoke-report",
+        type=Path,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
         "--web",
         action="store_true",
         help="Start the local browser-based operations console",
@@ -128,6 +133,24 @@ def main() -> None:
     if packaged_desktop:
         prepare_packaged_workspace()
     settings = get_settings()
+    if args.runtime_smoke_report:
+        args.runtime_smoke_report.parent.mkdir(parents=True, exist_ok=True)
+        args.runtime_smoke_report.write_text(
+            json.dumps(
+                {
+                    "app_version": settings.app_version,
+                    "llm_provider": settings.llm_provider,
+                    "active_provider": settings.active_provider,
+                    "memory_backend": settings.memory_backend,
+                    "knowledge_vector_enabled": settings.knowledge_vector_enabled,
+                    "enable_mcp_tools": settings.enable_mcp_tools,
+                    "bigbox_memory_dir": str(settings.bigbox_memory_dir.resolve()),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
     if args.desktop or packaged_desktop:
         from desktop import run_desktop
 

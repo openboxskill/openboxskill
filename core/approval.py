@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
+
+from core.trust import REDACTED, is_secret_key, redact_data, redact_text
 
 ApprovalDecision = Literal["approved", "denied", "timeout", "cancelled"]
 ApprovalMode = Literal["gate", "auto_deny"]
@@ -20,28 +21,6 @@ ApprovalResolution = Literal[
     "ended",
 ]
 
-_SECRET_KEY_PARTS = (
-    "api_key",
-    "apikey",
-    "authorization",
-    "cookie",
-    "credential",
-    "password",
-    "private_key",
-    "secret",
-    "token",
-)
-_SECRET_TEXT_PATTERNS = (
-    re.compile(r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]+"),
-    re.compile(
-        r"(?i)\b(api[_-]?key|authorization|password|secret|token)"
-        r"(\s*[:=]\s*)([^\s,;}\]]+)"
-    ),
-    re.compile(r"\b(sk-[A-Za-z0-9_-]{8,})\b"),
-    re.compile(r"\b(ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})\b"),
-    re.compile(r"\b(xox[baprs]-[A-Za-z0-9-]{8,})\b"),
-)
-_REDACTED = "[REDACTED]"
 _PREVIEW_VALUE_LIMIT = 200
 
 
@@ -74,44 +53,17 @@ def make_arguments_preview(arguments: Mapping[str, Any]) -> dict[str, str]:
     for key, value in arguments.items():
         name = str(key)
         redacted = (
-            _REDACTED
-            if _is_secret_key(name)
-            else _redact_value(value)
+            REDACTED
+            if is_secret_key(name)
+            else redact_data(value)
         )
         preview[name] = str(redacted)[:_PREVIEW_VALUE_LIMIT]
     return preview
 
 
 def redact_sensitive_text(text: str) -> str:
-    """Apply the established approval-layer secret patterns to persisted text."""
-    return str(_redact_value(text))
-
-
-def _is_secret_key(key: str) -> bool:
-    normalized = key.casefold().replace("-", "_")
-    return any(part in normalized for part in _SECRET_KEY_PARTS)
-
-
-def _redact_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {
-            str(key): (
-                _REDACTED if _is_secret_key(str(key)) else _redact_value(item)
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [_redact_value(item) for item in value]
-    if isinstance(value, bytes):
-        text = value.decode("utf-8", errors="replace")
-    else:
-        text = str(value)
-    for pattern in _SECRET_TEXT_PATTERNS:
-        if pattern.groups >= 3:
-            text = pattern.sub(lambda match: f"{match.group(1)}{match.group(2)}{_REDACTED}", text)
-        else:
-            text = pattern.sub(_REDACTED, text)
-    return text
+    """Apply the shared persistence-boundary redactor."""
+    return redact_text(text)
 
 
 class ApprovalBroker:

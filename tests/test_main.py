@@ -1,5 +1,8 @@
+import os
+import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import main
@@ -40,6 +43,55 @@ def test_windowed_web_mode_starts_without_stdout(monkeypatch):
         "reload": False,
         "access_log": False,
     }
+
+
+def test_packaged_import_loads_workspace_env_after_chdir(tmp_path):
+    workspace = tmp_path / "Bigbox"
+    release = workspace / "release" / "Bigbox-AI-Agent-0.7.0"
+    release.mkdir(parents=True)
+    (workspace / "pyproject.toml").write_text("", encoding="utf-8")
+    (workspace / "main.py").write_text("", encoding="utf-8")
+    (workspace / "memory").mkdir()
+    (workspace / ".env").write_text(
+        "LLM_PROVIDER=qwen\nQWEN_API_KEY=test-packaged-key\n",
+        encoding="utf-8",
+    )
+    project_root = Path(__file__).resolve().parents[1]
+    script = """
+import sys
+from pathlib import Path
+
+sys.frozen = True
+sys.executable = str(Path.cwd() / "Bigbox-AI-Agent-0.7.0.exe")
+
+import main
+
+workspace = main.prepare_packaged_workspace()
+settings = main.get_settings()
+print(
+    f"PACKAGED={workspace}|{settings.llm_provider}|"
+    f"{settings.active_provider}|{bool(settings.qwen_api_key)}"
+)
+"""
+    env = os.environ.copy()
+    env.pop("LLM_PROVIDER", None)
+    env.pop("QWEN_API_KEY", None)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(project_root), env.get("PYTHONPATH")])
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=release,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert f"PACKAGED={workspace}|qwen|qwen|True" in result.stdout
 
 
 def test_cli_approval_prompt_defaults_to_deny(monkeypatch):

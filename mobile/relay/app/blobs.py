@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import time
+from collections.abc import Callable
 from pathlib import Path
 from threading import RLock
 
@@ -19,21 +22,44 @@ class BlobNotFoundError(ValueError):
 
 
 class BlobStore:
-    def __init__(self, root: str | Path) -> None:
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        ttl_seconds: int = 86_400,
+        per_party_quota_bytes: int = 1024 * 1024 * 1024,
+        total_quota_bytes: int = 2 * 1024 * 1024 * 1024,
+        min_free_bytes: int = 64 * 1024 * 1024,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.ttl_seconds = max(1, int(ttl_seconds))
+        self.per_party_quota_bytes = max(1, int(per_party_quota_bytes))
+        self.total_quota_bytes = max(1, int(total_quota_bytes))
+        self.min_free_bytes = max(0, int(min_free_bytes))
+        self.clock = clock
         self._lock = RLock()
+        self.cleanup_expired()
 
     def initialize(self, request: BlobInitRequest) -> BlobStatus:
         with self._lock:
+            self.cleanup_expired()
             metadata_path = self._metadata_path(request.blob_id)
             if metadata_path.exists():
                 metadata = self._load(request.blob_id)
                 if metadata["sha256"] != request.sha256 or metadata["size"] != request.size:
                     raise BlobConflictError("Blob ID already has different metadata")
                 return self.status(request.blob_id)
+            self._ensure_capacity(request.sender, request.size)
+            now = self.clock()
+            metadata = {
+                **request.model_dump(),
+                "created_at": now,
+                "expires_at": now + self.ttl_seconds,
+            }
             metadata_path.write_text(
-                json.dumps(request.model_dump(), ensure_ascii=True),
+                json.dumps(metadata, ensure_ascii=True),
                 encoding="ascii",
             )
             self._part_path(request.blob_id).touch(exist_ok=False)
@@ -43,6 +69,7 @@ class BlobStore:
         if not chunk or len(chunk) > 1024 * 1024:
             raise ValueError("Blob chunk must be between 1 byte and 1 MiB")
         with self._lock:
+            self.cleanup_expired()
             metadata = self._load(blob_id)
             if metadata["sender"] != party:
                 raise PermissionError("Only the sender may upload this blob")
@@ -54,12 +81,14 @@ class BlobStore:
                 raise BlobConflictError(f"Expected offset {current}")
             if current + len(chunk) > metadata["size"]:
                 raise ValueError("Chunk exceeds declared blob size")
+            self._ensure_disk_ready(len(chunk))
             with path.open("ab") as stream:
                 stream.write(chunk)
             return self.status(blob_id)
 
     def finalize(self, blob_id: str, party: Party) -> BlobStatus:
         with self._lock:
+            self.cleanup_expired()
             metadata = self._load(blob_id)
             if metadata["sender"] != party:
                 raise PermissionError("Only the sender may finalize this blob")
@@ -78,6 +107,7 @@ class BlobStore:
             return self.status(blob_id)
 
     def status(self, blob_id: str) -> BlobStatus:
+        self.cleanup_expired()
         metadata = self._load(blob_id)
         blob = self._blob_path(blob_id)
         part = self._part_path(blob_id)
@@ -94,6 +124,7 @@ class BlobStore:
         )
 
     def download_path(self, blob_id: str, party: Party) -> Path:
+        self.cleanup_expired()
         metadata = self._load(blob_id)
         if metadata["recipient"] != party:
             raise PermissionError("Only the recipient may download this blob")
@@ -103,6 +134,7 @@ class BlobStore:
         return path
 
     def delete(self, blob_id: str, party: Party) -> None:
+        self.cleanup_expired()
         metadata = self._load(blob_id)
         if metadata["recipient"] != party:
             raise PermissionError("Only the recipient may delete this blob")
@@ -113,6 +145,83 @@ class BlobStore:
                 self._metadata_path(blob_id),
             ):
                 path.unlink(missing_ok=True)
+
+    def cleanup_expired(self) -> int:
+        """Delete expired metadata and payloads atomically under the store lock."""
+        removed = 0
+        with self._lock:
+            now = self.clock()
+            for metadata_path in self.root.glob("*.json"):
+                try:
+                    metadata = json.loads(metadata_path.read_text(encoding="ascii"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                expires_at = float(
+                    metadata.get(
+                        "expires_at",
+                        metadata_path.stat().st_mtime + self.ttl_seconds,
+                    )
+                )
+                if expires_at > now:
+                    continue
+                blob_id = metadata_path.stem
+                self._blob_path(blob_id).unlink(missing_ok=True)
+                self._part_path(blob_id).unlink(missing_ok=True)
+                metadata_path.unlink(missing_ok=True)
+                removed += 1
+        return removed
+
+    def readiness(self) -> dict[str, object]:
+        """Report writable storage, disk headroom, and quota consumption."""
+        writable = True
+        error = ""
+        probe = self.root / ".readiness-probe"
+        try:
+            probe.write_bytes(b"ready")
+            probe.unlink(missing_ok=True)
+        except OSError as exc:
+            writable = False
+            error = type(exc).__name__
+        usage = self._reserved_usage()
+        free_bytes = shutil.disk_usage(self.root).free
+        ready = writable and free_bytes >= self.min_free_bytes
+        return {
+            "status": "ready" if ready else "degraded",
+            "writable": writable,
+            "free_bytes": free_bytes,
+            "min_free_bytes": self.min_free_bytes,
+            "reserved_bytes": usage["total"],
+            "total_quota_bytes": self.total_quota_bytes,
+            "per_party_reserved_bytes": usage["by_party"],
+            "per_party_quota_bytes": self.per_party_quota_bytes,
+            "error": error,
+        }
+
+    def _ensure_capacity(self, party: Party, requested_bytes: int) -> None:
+        usage = self._reserved_usage()
+        if usage["total"] + requested_bytes > self.total_quota_bytes:
+            raise ValueError("Relay blob total quota exceeded")
+        if usage["by_party"].get(party, 0) + requested_bytes > self.per_party_quota_bytes:
+            raise ValueError("Relay blob sender quota exceeded")
+        self._ensure_disk_ready(requested_bytes)
+
+    def _ensure_disk_ready(self, requested_bytes: int) -> None:
+        if shutil.disk_usage(self.root).free - requested_bytes < self.min_free_bytes:
+            raise ValueError("Relay blob storage has insufficient free space")
+
+    def _reserved_usage(self) -> dict:
+        by_party: dict[str, int] = {}
+        total = 0
+        for metadata_path in self.root.glob("*.json"):
+            try:
+                metadata = json.loads(metadata_path.read_text(encoding="ascii"))
+                size = int(metadata["size"])
+                sender = str(metadata["sender"])
+            except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+                continue
+            total += size
+            by_party[sender] = by_party.get(sender, 0) + size
+        return {"total": total, "by_party": by_party}
 
     def _load(self, blob_id: str) -> dict:
         metadata_path = self._metadata_path(blob_id)

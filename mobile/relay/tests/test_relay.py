@@ -4,8 +4,9 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from mobile.protocol.envelope import encrypt_payload, generate_key
+from mobile.relay.app.blobs import BlobNotFoundError, BlobStore
 from mobile.relay.app.main import RelayConfig, create_app
-from mobile.relay.app.models import RelayEnvelope
+from mobile.relay.app.models import BlobInitRequest, RelayEnvelope
 from mobile.relay.app.store import RelayStore, SqliteRelayStore
 
 PHONE_TOKEN = "phone-test-token-with-enough-entropy"
@@ -179,3 +180,90 @@ def test_encrypted_blob_supports_resumable_upload_and_recipient_download(tmp_pat
     assert finalized.json()["complete"] is True
     assert downloaded.content == content
     assert deleted.status_code == 204
+
+
+def test_blob_store_enforces_sender_and_total_quotas(tmp_path):
+    store = BlobStore(
+        tmp_path / "blobs",
+        per_party_quota_bytes=10,
+        total_quota_bytes=12,
+        min_free_bytes=0,
+    )
+
+    store.initialize(
+        BlobInitRequest(
+            blob_id="a" * 32,
+            sender="phone",
+            recipient="computer",
+            size=8,
+            sha256="0" * 64,
+        )
+    )
+    try:
+        store.initialize(
+            BlobInitRequest(
+                blob_id="b" * 32,
+                sender="phone",
+                recipient="computer",
+                size=3,
+                sha256="0" * 64,
+            )
+        )
+    except ValueError as exc:
+        assert "sender quota" in str(exc)
+    else:
+        raise AssertionError("per-party reservations must be bounded")
+    try:
+        store.initialize(
+            BlobInitRequest(
+                blob_id="d" * 32,
+                sender="computer",
+                recipient="phone",
+                size=5,
+                sha256="0" * 64,
+            )
+        )
+    except ValueError as exc:
+        assert "total quota" in str(exc)
+    else:
+        raise AssertionError("total reservations must be bounded")
+
+
+def test_blob_ttl_cleanup_runs_across_store_recreation(tmp_path):
+    now = [1000.0]
+    root = tmp_path / "blobs"
+    store = BlobStore(
+        root,
+        ttl_seconds=10,
+        min_free_bytes=0,
+        clock=lambda: now[0],
+    )
+    store.initialize(
+        BlobInitRequest(
+            blob_id="c" * 32,
+            sender="phone",
+            recipient="computer",
+            size=4,
+            sha256="0" * 64,
+        )
+    )
+    now[0] = 1011.0
+
+    assert store.cleanup_expired() == 1
+    try:
+        store.status("c" * 32)
+    except BlobNotFoundError:
+        pass
+    else:
+        raise AssertionError("expired blob should be removed")
+
+
+def test_health_reports_blob_storage_readiness(tmp_path):
+    with _client(tmp_path) as client:
+        health = client.get("/health")
+        ready = client.get("/ready")
+
+    assert health.status_code == 200
+    assert health.json()["status"] == "ready"
+    assert health.json()["blobs"]["writable"] is True
+    assert ready.status_code == 200

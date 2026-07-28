@@ -21,11 +21,9 @@ def create_green_bottle_router(services: AppServices) -> APIRouter:
     router = APIRouter()
     bottle = services.green_bottle
     container = services.container
-    run_registry = services.run_registry
 
     def active_run_count() -> int:
-        with run_registry.lock:
-            return len(run_registry.runs)
+        return int(container.diagnostics()["active_leases"])
 
     @router.post("/api/green-bottle/diagnose")
     def diagnose(
@@ -65,7 +63,9 @@ def create_green_bottle_router(services: AppServices) -> APIRouter:
 
         effect_result = result.get("result")
         if isinstance(effect_result, dict) and effect_result.get("runtime_reset_required"):
-            await container.reset()
+            result["runtime_transition"] = await container.reset(
+                reason=f"green_bottle_{payload.effect}",
+            )
         return result
 
     @router.get("/api/green-bottle/actions/{action_id}")

@@ -1,4 +1,4 @@
-# Bigbox-AI-Agent v0.6
+# Bigbox-AI-Agent v0.8
 
 Bigbox-AI-Agent 是一个面向个人使用的 AI 操作系统骨架。它以 AI 总管为入口，通过
 LangGraph 编排任务路由，调用知识库、工作执行或创意 Agent，并使用本地长期记忆记录
@@ -11,6 +11,9 @@ Kimi Code 的扩展边界。
 - Router 将任务分类为 `research`、`coding`、`writing`、`analysis` 或 `automation`
 - LangGraph 执行 Router、Planner、受控 Specialist、Verifier 与可恢复 Checkpoint
 - Specialist 草稿与最终回复分离；只有验证通过后的 Final Response 可对用户发消息
+- 每轮由 typed Execution Contract 生成短期 Tool Grant，模型只绑定本轮最小工具集，
+  执行入口再次校验 run、时效、风险与参数
+- SQLite Action Ledger 在副作用前持久化动作身份，跨进程恢复时拒绝不安全重放
 - 超过 2,000 token 的工具原文脱敏外置，并通过 opaque reference 分页回查
 - 长会话以 revision + compare-and-swap 维护派生摘要，原始 Session 仍是事实源
 - 两个以上显式独立交付物按稳定 subtask id 顺序执行；依赖步骤保持单任务
@@ -21,6 +24,8 @@ Kimi Code 的扩展边界。
 - 默认优先使用 Qwen3.8 Token Plan，其次 OpenAI；无 Key 时进入本地模式
 - 本地 FastAPI Web Console：对话、状态、路由轨迹与任务档案
 - AG-UI 标准事件流：实时展示运行生命周期、路由、Agent 步骤和最终回复真流式分片
+- Runtime generation 与事务化配置：候选运行时验证成功后一次提交，失败自动回滚，
+  活动任务不会被配置保存中途关闭
 - Context Engine v0.2：分层组装、线程持久化、上下文预算与重启恢复
 - 本地用量账本：按 Provider 统计调用、耗时、成功率和可用 Token 元数据
 - 多模态输入：截图粘贴、文件拖拽、PDF/Office 文档解析与视频关键帧
@@ -158,6 +163,10 @@ python -m pip install -r requirements.txt
 ```powershell
 python -m pip install -e ".[dev]"
 ```
+
+`pip install -e` 只用于源码开发与 CI，不是正式运行时交付。Windows 正式交付边界是
+仓库源码启动或 `scripts/build_release.py` 生成并完成烟雾验证的 PyInstaller 目录产物；
+项目当前不承诺可独立安装的 wheel 运行时。
 
 启用 MemPalace 长期记忆（推荐安装到独立虚拟环境）：
 
@@ -388,8 +397,21 @@ python main.py --web
 - 模型控制舱：切换 Qwen/OpenAI/Local、模型 ID、推理力度和温度
 
 模型控制舱可以更新本地 API Key。读取配置时后端只返回“已配置/未配置”，永远不会把
-Key 原文发回浏览器；Key 输入框留空会保留现有值。保存后 LangGraph 运行时会自动重建，
-下一条任务立即使用新模型。
+Key 原文发回浏览器；Key 输入框留空会保留现有值。
+
+模型与集成配置使用事务化 Runtime generation：
+
+1. 后端先生成并验证候选 `Settings`，不会提前修改当前配置。
+2. 所有 `.env` 变化先写入同目录临时文件。
+3. 候选 Runtime 成功启动后，才用一次原子替换提交 `.env` 并发布新 generation。
+4. 候选构建、启动或持久化失败时，旧配置会重新启动；API 返回 503，不回显密钥。
+5. 如果 Chat 或 AG-UI 任务仍持有 Runtime lease，配置保存返回 409，配置保持不变；
+   等任务结束后可重试。权限、Skill、MCP 等已经持久化的能力变更会标记为 deferred，
+   并在最后一个活动任务结束后重建。
+6. 相同配置返回 `status="skipped"`，不重建 Runtime，也不写 `.env`。
+
+`GET /api/status`、模型页和集成页会显示当前 generation、phase、活动 lease 数和
+deferred 状态；这些诊断字段不包含配置值或密钥。
 
 默认只监听本机回环地址并使用每进程随机会话令牌。该令牌只解决同一台机器上其他进程
 误调用本地 API 的问题，不替代 HTTPS、限流或防火墙；不要把 `WEB_HOST` 改为
@@ -540,7 +562,9 @@ MCP 当前锁定稳定 v1：`mcp>=1.28,<2`。版本依据和真实 stdio spike �
 ```powershell
 python -m pytest -q
 python -m ruff check .
-python -m compileall -q core agents config memory tools context capabilities web usage evals
+python -m compileall -q core agents config memory tools context capabilities web usage evals mobile
+python -m pytest -q mobile/relay/tests
+python -m evals.runner --mode rule --strict
 ```
 
 `.github/workflows/ci.yml` 在 `windows-latest` 的 Python 3.11 与 3.13 上执行同一组必过命令。
@@ -568,12 +592,14 @@ python -m evals.knowledge_runner --output evals/reports/knowledge.json
 `unavailable`，检索继续使用 Markdown 词法回退。当前测量与不开默认开关的原因见
 [`docs/QDRANT_KNOWLEDGE_EXPERIMENT.md`](docs/QDRANT_KNOWLEDGE_EXPERIMENT.md)。
 
-## v0.3 边界与下一步
+## v0.8 可信执行边界
 
-- 当前 Router 是透明的关键词评分，后续可升级为 Qwen 结构化路由。
-- 当前 Memory 使用本地 JSONL 可靠落盘，并可通过 MemPalace 进行语义召回。
-- Work Agent 已开放受控文件、命令和委托工具，并由运行时风险模型和审批门统一保护。
-- 下一阶段建议实现 Agent 间委派、LangGraph checkpoint、PostgreSQL/Qdrant 适配器。
+- Session JSON/JSONL 继续是会话与审计事实源；Checkpoint 只保存图恢复状态。
+- MemPalace 与 Qdrant 都是可降级派生侧车，失败不影响本地权威记录和正常执行。
+- Tool Catalog 只表示能力存在；Tool Grant 才表示本轮可调用，审批不能扩大 Grant。
+- Action Ledger 独立记录有副作用动作及恢复状态，不替代 Session、Checkpoint 或 Outbox。
+- Android 仍通过端到端加密 Relay 使用 Bigbox；Relay 仅保留密文并执行 TTL、配额和
+  存储 readiness 检查。
 
 ## 参考
 

@@ -84,8 +84,8 @@ def test_long_output_uses_opaque_reference_and_online_compressor(tmp_path):
     assert secret not in model.compressor_input
     assert "[REDACTED]" in store.read(
         reference_id,
-        max(0, trace["token_count"] - 20),
-        20,
+        max(0, trace["token_count"] - 100),
+        100,
     )
 
 

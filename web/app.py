@@ -83,10 +83,9 @@ def create_app(
     @app.middleware("http")
     async def require_local_session_token(request: Request, call_next):
         if request.url.path.startswith("/api/"):
-            with run_registry.lock:
-                has_active_runs = bool(run_registry.runs)
+            has_active_runs = bool(container.diagnostics()["active_leases"])
             if green_bottle.expire_boost(active_runs=has_active_runs):
-                await container.reset()
+                await container.reset(reason="green_bottle_boost_expired")
         if auth_token is None:
             return await call_next(request)
         path = request.url.path

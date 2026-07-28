@@ -45,10 +45,16 @@ jobs:
       - name: Compile
         run: >-
           python -m compileall -q
-          core agents config memory tools context capabilities web usage evals
+          core agents config memory tools context capabilities web usage evals mobile
 
       - name: Test
         run: python -m pytest -q
+
+      - name: Relay integration tests
+        run: python -m pytest -q mobile/relay/tests
+
+      - name: Strict deterministic safety evaluation
+        run: python -m evals.runner --mode rule --strict
 
   observe-linux:
     name: Linux observation / Python 3.13
@@ -73,5 +79,7 @@ jobs:
       - name: Run baseline verification
         run: |
           python -m ruff check .
-          python -m compileall -q core agents config memory tools context capabilities web usage evals
+          python -m compileall -q core agents config memory tools context capabilities web usage evals mobile
           python -m pytest -q
+          python -m pytest -q mobile/relay/tests
+          python -m evals.runner --mode rule --strict

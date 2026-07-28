@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from core.trust import redact_data, redact_text
 from memory.knowledge_index import KnowledgeIndex, knowledge_doc_id
 
 logger = logging.getLogger(__name__)
@@ -29,16 +30,6 @@ _SYSTEM_FIELDS = frozenset({
     "retry",
     "memory_hits",
 })
-
-# Obvious secret patterns – redact before persisting.
-_SECRET_PATTERNS = re.compile(
-    r"(fk-[A-Za-z0-9_-]{20,}"          # Factory API key
-    r"|sk-[A-Za-z0-9_-]{20,}"          # OpenAI-style key
-    r"|ghp_[A-Za-z0-9]{36,}"           # GitHub PAT
-    r"|xox[bprs]-[A-Za-z0-9-]+"        # Slack token
-    r"|AKIA[A-Z0-9]{16}"               # AWS access key
-    r")",
-)
 
 # User inputs that are pure filler / test probes – not worth recording.
 _FILLER_PATTERN = re.compile(
@@ -70,11 +61,6 @@ _TEST_PROBE_PATTERN = re.compile(
 )
 
 _MIN_COMBINED_CHARS = 60
-
-
-def _redact_secrets(text: str) -> str:
-    """Replace obvious API keys / tokens with [REDACTED]."""
-    return _SECRET_PATTERNS.sub("[REDACTED]", text)
 
 
 def _is_worth_recording(user_input: str, result: dict[str, Any]) -> bool:
@@ -153,7 +139,7 @@ class MemoryManager:
     def save_user_info(self, data: dict[str, Any]) -> dict[str, Any]:
         """Merge user profile fields into local JSON storage."""
         current = self.get_user_info()
-        current.update(data)
+        current.update(redact_data(data))
         self.profile_path.write_text(
             json.dumps(current, ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -195,10 +181,8 @@ class MemoryManager:
             return
 
         # --- Layer 3: redact secrets ---------------------------------------
-        clean_result = json.loads(
-            _redact_secrets(json.dumps(clean_result, ensure_ascii=False))
-        )
-        safe_input = _redact_secrets(user_input)
+        clean_result = redact_data(clean_result)
+        safe_input = redact_text(user_input)
 
         record = {
             "timestamp": datetime.now(UTC).isoformat(),
@@ -233,7 +217,8 @@ class MemoryManager:
         if safe_name in {"", ".", ".."}:
             raise ValueError("Knowledge filename is invalid")
         path = self.knowledge_dir / safe_name
-        path.write_text(content, encoding="utf-8")
+        safe_content = redact_text(content)
+        path.write_text(safe_content, encoding="utf-8")
         if self.knowledge_index is not None:
             relative = path.relative_to(self.knowledge_dir).as_posix()
             try:
@@ -246,8 +231,8 @@ class MemoryManager:
                     register_path(knowledge_doc_id(relative), relative)
                 self.knowledge_index.index_document(
                     knowledge_doc_id(relative),
-                    self._knowledge_title(content, path.stem),
-                    content,
+                    self._knowledge_title(safe_content, path.stem),
+                    safe_content,
                 )
             except Exception:
                 logger.exception(

@@ -17,6 +17,7 @@ from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
 from config.settings import Settings
+from core.action_ledger import ActionLedger
 from core.approval import (
     ApprovalBroker,
     ApprovalDecision,
@@ -25,7 +26,13 @@ from core.approval import (
     redact_sensitive_text,
 )
 from core.cancellation import AgentRunCancelled, raise_if_cancelled
+from core.execution import (
+    ExecutionContract,
+    build_execution_contract,
+    normalize_tool_result,
+)
 from core.tool_output_store import ToolOutputStore
+from core.trust import redact_data
 from tools.risk import UNKNOWN_TOOL_RISK, resolve_tool_risk
 from usage.manager import UsageManager, extract_token_usage
 
@@ -71,6 +78,7 @@ class AgentProtocol(Protocol):
         *,
         run_id: str = "",
         approval_broker: ApprovalBroker | None = None,
+        execution_contract: ExecutionContract | None = None,
     ) -> AgentResult:
         """Execute a user request and return structured output."""
 
@@ -87,6 +95,7 @@ class AgentProtocol(Protocol):
         *,
         run_id: str = "",
         approval_broker: ApprovalBroker | None = None,
+        execution_contract: ExecutionContract | None = None,
     ) -> AgentResult:
         """Execute a user request without blocking the caller's event loop."""
 
@@ -124,6 +133,7 @@ class BaseAgent:
     tools: list[BaseTool] = field(default_factory=list)
     usage: UsageManager | None = None
     tool_output_store: ToolOutputStore | None = None
+    action_ledger: ActionLedger | None = None
 
     def run(
         self,
@@ -138,6 +148,7 @@ class BaseAgent:
         *,
         run_id: str = "",
         approval_broker: ApprovalBroker | None = None,
+        execution_contract: ExecutionContract | None = None,
     ) -> AgentResult:
         """Compatibility wrapper for synchronous CLI and graph callers."""
         try:
@@ -161,6 +172,7 @@ class BaseAgent:
                 progress_callback,
                 run_id=run_id,
                 approval_broker=approval_broker,
+                execution_contract=execution_contract,
             )
         )
 
@@ -177,6 +189,7 @@ class BaseAgent:
         *,
         run_id: str = "",
         approval_broker: ApprovalBroker | None = None,
+        execution_contract: ExecutionContract | None = None,
     ) -> AgentResult:
         """Run through an async model path, or create a local fallback plan."""
         effective_run_id = run_id or uuid4().hex
@@ -196,6 +209,41 @@ class BaseAgent:
         tool_trace: list[dict[str, Any]] = []
         approval_cache: dict[str, tuple[str, ApprovalDecision]] = {}
         if self.model is not None:
+            contract_request = request
+            if request.strip().casefold() in {
+                "继续",
+                "继续做",
+                "你来做",
+                "你来做啊",
+                "开始吧",
+                "那就做",
+                "接着做",
+            }:
+                prior_user_request = next(
+                    (
+                        item.get("content", "")
+                        for item in reversed(recent_context)
+                        if item.get("role") == "user" and item.get("content")
+                    ),
+                    "",
+                )
+                if prior_user_request:
+                    contract_request = f"{prior_user_request}\n用户继续确认：{request}"
+            catalog_by_name = {tool.name: tool for tool in self.tools}
+            catalog_risks = {
+                name: resolve_tool_risk(tool, {})
+                for name, tool in catalog_by_name.items()
+            }
+            contract = execution_contract or build_execution_contract(
+                contract_request,
+                task_type,
+                catalog=set(catalog_by_name),
+                catalog_risks=catalog_risks,
+            )
+            grant = contract.issue_grant(effective_run_id)
+            bound_tools = [
+                tool for tool in self.tools if tool.name in grant.allowed_tools
+            ]
             prompt_text = (
                 f"任务类型：{task_type}\n"
                 f"用户需求：{request}\n"
@@ -221,18 +269,18 @@ class BaseAgent:
                     content=(
                         f"{self.system_prompt}\n\n{NATURAL_RESPONSE_STYLE}\n\n"
                         "你可以使用系统实际提供的工具。需要读取链接或调用已配置服务时，"
-                        "直接调用对应工具；不要笼统声称自己没有网络或外部调用能力。"
+                        "直接调用对应工具；不要笼统声称自己没有网络或外部调用能力。\n"
+                        f"本轮执行契约：{json.dumps(contract.to_dict(), ensure_ascii=False)}"
                     )
                 ),
                 HumanMessage(content=human_content),
             ]
             runnable = (
-                self.model.bind_tools(self.tools)
-                if self.tools and hasattr(self.model, "bind_tools")
+                self.model.bind_tools(bound_tools)
+                if bound_tools and hasattr(self.model, "bind_tools")
                 else self.model
             )
             response = await self._ainvoke_model(runnable, messages)
-            tools_by_name = {tool.name: tool for tool in self.tools}
             for _ in range(MAX_TOOL_ROUNDS):
                 tool_calls = getattr(response, "tool_calls", None) or []
                 if not tool_calls:
@@ -240,7 +288,7 @@ class BaseAgent:
                 messages.append(response)
                 for call in tool_calls:
                     raise_if_cancelled()
-                    tool = tools_by_name.get(call["name"])
+                    tool = catalog_by_name.get(call["name"])
                     arguments = call.get("args") or {}
                     risk_arguments = (
                         dict(arguments)
@@ -269,7 +317,66 @@ class BaseAgent:
                     )
                     approval_id: str | None = None
                     approval: str = "not_required"
-                    if risk.approval != "never":
+                    ledger_record: dict[str, Any] | None = None
+                    ledger_started = False
+                    deduplicated = False
+                    granted, policy_decision = grant.allows(
+                        run_id=effective_run_id,
+                        tool_name=call["name"],
+                        arguments=risk_arguments,
+                        risk=risk,
+                    )
+                    if not granted:
+                        result: object = {
+                            "success": False,
+                            "error": f"Tool blocked by execution grant: {policy_decision}",
+                            "metadata": {"policy_decision": policy_decision},
+                        }
+                    elif (
+                        self.action_ledger is not None
+                        and risk.level != "read"
+                        and tool is not None
+                    ):
+                        ledger_record = self.action_ledger.prepare(
+                            run_id=effective_run_id,
+                            tool_call_id=stable_tool_call_id,
+                            tool_name=call["name"],
+                            arguments=risk_arguments,
+                            risk_level=risk.level,
+                            effect_type=(
+                                "external" if risk.external_side_effect else risk.level
+                            ),
+                            grant=grant.summary(),
+                        )
+                        ledger_status = ledger_record.get("status")
+                        if ledger_status == "succeeded":
+                            result = ledger_record.get("result") or {
+                                "success": True,
+                                "metadata": {"deduplicated": True},
+                            }
+                            deduplicated = True
+                            success = True
+                            policy_decision = "deduplicated_succeeded"
+                        elif ledger_status in {"started", "failed", "unknown"}:
+                            granted = False
+                            policy_decision = f"ledger_{ledger_status}"
+                            result = {
+                                "success": False,
+                                "error": (
+                                    "Tool blocked by action ledger: "
+                                    f"{ledger_status}; automatic replay is unsafe"
+                                ),
+                            }
+                        elif risk.approval == "never":
+                            self.action_ledger.set_approval(
+                                ledger_record["action_id"],
+                                "not_required",
+                            )
+                    if (
+                        granted
+                        and not deduplicated
+                        and risk.approval != "never"
+                    ):
                         cached = approval_cache.get(stable_tool_call_id)
                         if cached is None:
                             approval_id, decision = await self._request_approval_async(
@@ -289,6 +396,11 @@ class BaseAgent:
                         else:
                             approval_id, decision = cached
                         approval = decision
+                        if self.action_ledger is not None and ledger_record:
+                            self.action_ledger.set_approval(
+                                ledger_record["action_id"],
+                                decision,
+                            )
                         self._emit_progress(
                             progress_callback,
                             {
@@ -300,22 +412,38 @@ class BaseAgent:
                                 "decision": decision,
                             },
                         )
-                    if approval not in {"not_required", "approved"}:
-                        result: object = (
-                            f"Tool blocked by approval gate: {approval}"
-                        )
+                    if not granted or deduplicated:
+                        pass
+                    elif approval not in {"not_required", "approved"}:
+                        result = {
+                            "success": False,
+                            "error": f"Tool blocked by approval gate: {approval}",
+                        }
                     elif tool is None:
-                        result: object = f"Unknown tool: {call['name']}"
+                        result = {
+                            "success": False,
+                            "error": f"Unknown tool: {call['name']}",
+                        }
                     else:
                         try:
+                            if self.action_ledger is not None and ledger_record:
+                                ledger_started = self.action_ledger.start(
+                                    ledger_record["action_id"]
+                                )
+                                if not ledger_started:
+                                    raise RuntimeError(
+                                        "action ledger refused duplicate start"
+                                    )
                             result = await self._execute_tool_call_async(
                                 tool,
                                 arguments,
                             )
-                            success = True
+                            structured_result = normalize_tool_result(result)
+                            success = structured_result.success
+                            result = structured_result.to_dict()
                             self._record_tool_usage(
                                 call["name"],
-                                True,
+                                structured_result.success,
                                 started,
                                 result,
                             )
@@ -325,8 +453,35 @@ class BaseAgent:
                                 False,
                                 started,
                             )
-                            result = f"Tool failed: {type(exc).__name__}: {exc}"
-                    safe_result = redact_sensitive_text(str(result))
+                            result = {
+                                "success": False,
+                                "error": f"Tool failed: {type(exc).__name__}: {exc}",
+                            }
+                    structured_result = normalize_tool_result(result)
+                    success = success and structured_result.success
+                    if self.action_ledger is not None and ledger_record:
+                        action_id = ledger_record["action_id"]
+                        if ledger_started and structured_result.success:
+                            self.action_ledger.succeed(
+                                action_id,
+                                structured_result.to_dict(),
+                            )
+                        elif not deduplicated and (
+                            ledger_started
+                            or approval not in {"not_required", "approved"}
+                        ):
+                            self.action_ledger.fail(
+                                action_id,
+                                structured_result.error or "action failed",
+                                structured_result.to_dict(),
+                            )
+                    safe_result = redact_sensitive_text(
+                        json.dumps(
+                            redact_data(structured_result.to_dict()),
+                            ensure_ascii=False,
+                            default=str,
+                        )
+                    )
                     tool_content, output_ref = await self._prepare_tool_content(
                         effective_run_id,
                         call["name"],
@@ -341,6 +496,19 @@ class BaseAgent:
                         "approval_id": approval_id,
                         "approval": approval,
                         "risk_level": risk.level,
+                        "policy_decision": policy_decision,
+                        "exit_code": structured_result.exit_code,
+                        "changed_paths": structured_result.changed_paths,
+                        "error": structured_result.error,
+                        "side_effect_id": structured_result.side_effect_id,
+                        "action_id": (
+                            ledger_record.get("action_id") if ledger_record else None
+                        ),
+                        "idempotency_key": (
+                            ledger_record.get("idempotency_key")
+                            if ledger_record
+                            else None
+                        ),
                     }
                     if output_ref is not None:
                         trace_item.update(output_ref)
@@ -417,6 +585,9 @@ class BaseAgent:
             run_id=effective_run_id,
             memory_hits=len(memory_context),
             tool_trace=tool_trace,
+            execution_contract=(
+                contract.to_dict() if self.model is not None else None
+            ),
             result=content,
         )
 

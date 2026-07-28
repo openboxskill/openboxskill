@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from time import monotonic
 from typing import Any
@@ -16,6 +17,28 @@ from core.outcomes import ExecutionOutcome
 from usage.manager import UsageManager
 
 MAX_FINAL_RESPONSE_INPUT_CHARACTERS = 12_000
+
+_CLAIM_PATTERNS = {
+    "write": re.compile(
+        r"(已|已经|成功)(修改|写入|创建|更新|修复|保存)|"
+        r"\b(changed|wrote|created|updated|fixed)\b",
+        re.IGNORECASE,
+    ),
+    "execute": re.compile(
+        r"(已|已经|成功)(运行|执行|测试|验证|构建|编译)|"
+        r"\b(ran|executed|tested|verified|built)\b",
+        re.IGNORECASE,
+    ),
+    "destructive": re.compile(
+        r"(已|已经|成功)(删除|移除|清理)|\b(deleted|removed)\b",
+        re.IGNORECASE,
+    ),
+    "external": re.compile(
+        r"(已|已经|成功)(部署|发布|发送|提交到|同步到)|"
+        r"\b(deployed|published|sent|uploaded)\b",
+        re.IGNORECASE,
+    ),
+}
 
 
 class FinalResponseComposer:
@@ -73,7 +96,8 @@ class FinalResponseComposer:
             input_tokens=int(metadata.get("input_tokens", 0)),
             output_tokens=int(metadata.get("output_tokens", 0)),
         )
-        return content, "model"
+        validated = self._validate_claims(content, draft, outcome)
+        return (validated, "model") if validated == content else (validated, "claim_fallback")
 
     async def stream(
         self,
@@ -84,7 +108,7 @@ class FinalResponseComposer:
         verification: dict[str, Any],
         on_delta: Callable[[str], None],
     ) -> tuple[AIMessage, str]:
-        """Stream visible chunks, falling back only before any content is emitted."""
+        """Buffer model chunks, validate claims, then emit only trusted content."""
         draft = outcome["draft"].strip()
         if self.model is None or task_type == "conversation":
             if draft:
@@ -106,10 +130,9 @@ class FinalResponseComposer:
                 if not text:
                     continue
                 chunks.append(text)
-                on_delta(text)
         except AgentRunCancelled:
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001 - a verified draft is the safe stream fallback
             if chunks:
                 self.usage.record(
                     self.provider,
@@ -119,7 +142,9 @@ class FinalResponseComposer:
                     input_tokens=usage["input_tokens"],
                     output_tokens=usage["output_tokens"],
                 )
-                raise
+                if draft:
+                    on_delta(draft)
+                return AIMessage(content=draft), "stream_fallback"
             content, mode = await self.compose(
                 request=request,
                 task_type=task_type,
@@ -141,7 +166,10 @@ class FinalResponseComposer:
                 on_delta(content)
             return AIMessage(content=content), f"nonstream_{mode}"
 
-        content = "".join(chunks)
+        candidate = "".join(chunks)
+        content = self._validate_claims(candidate, draft, outcome)
+        if content:
+            on_delta(content)
         self.usage.record(
             self.provider,
             "final_response",
@@ -150,7 +178,49 @@ class FinalResponseComposer:
             input_tokens=usage["input_tokens"],
             output_tokens=usage["output_tokens"],
         )
-        return AIMessage(content=content), "stream"
+        mode = "stream" if content == candidate else "stream_claim_fallback"
+        return AIMessage(content=content), mode
+
+    @staticmethod
+    def _validate_claims(
+        candidate: str,
+        draft: str,
+        outcome: ExecutionOutcome,
+    ) -> str:
+        """Reject model-added action claims without matching successful evidence."""
+        successful = [
+            item
+            for item in [
+                *list(outcome.get("tool_trace") or []),
+                *list(outcome.get("evidence") or []),
+            ]
+            if item.get("success")
+        ]
+        evidence_text = " ".join(
+            f"{item.get('name', '')} {item.get('summary', '')} "
+            f"{item.get('risk_level', '')} {item.get('changed_paths', '')}"
+            for item in successful
+        ).casefold()
+        evidence_categories: set[str] = set()
+        if any(marker in evidence_text for marker in ("write", "create", "fix", "changed_paths")):
+            evidence_categories.add("write")
+        if any(marker in evidence_text for marker in ("run_", "command", "test", "build", "execute")):
+            evidence_categories.add("execute")
+        if any(marker in evidence_text for marker in ("delete", "remove", "destructive")):
+            evidence_categories.add("destructive")
+        if any(
+            marker in evidence_text
+            for marker in ("deploy", "publish", "webhook", "external", "cursor_cloud")
+        ):
+            evidence_categories.add("external")
+
+        for category, pattern in _CLAIM_PATTERNS.items():
+            if not pattern.search(candidate):
+                continue
+            if pattern.search(draft) or category in evidence_categories:
+                continue
+            return draft
+        return candidate
 
     def _messages(
         self,

@@ -5,9 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from core.execution import build_execution_contract
+
 ACTION_MARKERS = (
     "修改",
     "创建",
+    "增加",
     "删除",
     "执行",
     "运行",
@@ -18,6 +21,7 @@ ACTION_MARKERS = (
     "更新",
     "升级",
     "改代码",
+    "再改",
     "写代码",
 )
 
@@ -58,10 +62,19 @@ def _promises_more_work(result: dict[str, Any]) -> bool:
 
 def build_execution_plan(request: str, task_type: str) -> dict[str, Any]:
     """Create a compact, auditable plan without another model call."""
-    requires_tools = task_type in {"coding", "automation"} and any(
-        marker in request.casefold() for marker in ACTION_MARKERS
-    )
     normalized = request.casefold()
+    contract = build_execution_contract(request, task_type)
+    requires_tools = (
+        task_type in {"coding", "automation"}
+        and (
+            any(marker in normalized for marker in ACTION_MARKERS)
+            or any(marker in normalized for marker in ("读取", "审查", "检查"))
+        )
+        and not (
+            "不要执行任何命令" in normalized
+            and not any(marker in normalized for marker in ("读取", "审查", "检查"))
+        )
+    )
     required_tool = next(
         (
             tool_name
@@ -70,28 +83,25 @@ def build_execution_plan(request: str, task_type: str) -> dict[str, Any]:
         ),
         None,
     )
-    if required_tool:
-        evidence_tools = [required_tool]
-    elif "删除" in normalized:
-        evidence_tools = [
-            "delete_workspace_path",
-            "delegate_to_codex",
-            "delegate_to_kimi_code",
-            "delegate_to_factory_droid",
-        ]
-    elif requires_tools:
-        evidence_tools = [
-            "write_workspace_file",
-            "run_project_command",
-            "delete_workspace_path",
-            "delegate_to_codex",
-            "delegate_to_kimi_code",
-            "delegate_to_factory_droid",
-            "delegate_to_cursor_cloud",
-            "call_n8n_webhook",
-        ]
-    else:
+    if not requires_tools:
         evidence_tools = []
+    elif required_tool and required_tool in contract.allowed_tools:
+        evidence_tools = [required_tool]
+    else:
+        evidence_tools = [
+            tool_name
+            for tool_name in contract.allowed_tools
+            if tool_name
+            not in {
+                "list_workspace_files",
+                "read_workspace_file",
+                "read_web_page",
+                "read_tool_output",
+                "get_cursor_cloud_usage",
+            }
+        ]
+        if not evidence_tools and "read_workspace_file" in contract.allowed_tools:
+            evidence_tools = ["read_workspace_file"]
     steps = ["理解目标和约束", "选择执行路径"]
     if task_type in {"research", "analysis"}:
         steps.extend(["检索并交叉检查信息", "形成结论"])
@@ -106,6 +116,7 @@ def build_execution_plan(request: str, task_type: str) -> dict[str, Any]:
         "steps": steps,
         "requires_tools": requires_tools,
         "evidence_tools": evidence_tools,
+        "execution_contract": contract.to_dict(),
         "max_iterations": 3,
     }
 

@@ -31,8 +31,8 @@ class ProjectCommandTool:
         program: str,
         arguments: list[str],
         working_directory: str | None = None,
-    ) -> str:
-        """Execute one validated project command and return combined output."""
+    ) -> dict[str, object]:
+        """Execute one validated project command and return a structured result."""
         if self.mode == "off":
             raise PermissionError("命令执行权限已关闭，请在天机阁申请授权")
         cwd = Path(working_directory or self.workspace).expanduser().resolve()
@@ -72,11 +72,19 @@ class ProjectCommandTool:
             env=self._scrubbed_environment(),
         )
         output = f"{completed.stdout}{completed.stderr}".strip()
-        return (
-            f"exit_code={completed.returncode}\n{output[:12_000]}"
-            if output
-            else f"exit_code={completed.returncode}"
-        )
+        bounded_output = output[:12_000]
+        return {
+            "success": completed.returncode == 0,
+            "exit_code": completed.returncode,
+            "output": bounded_output,
+            "error": bounded_output if completed.returncode else None,
+            "changed_paths": [],
+            "metadata": {
+                "program": program,
+                "working_directory": str(cwd),
+                "output_truncated": len(output) > len(bounded_output),
+            },
+        }
 
     def _validate_python(self, arguments: list[str], cwd: Path) -> None:
         if not arguments:

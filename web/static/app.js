@@ -1622,6 +1622,28 @@ function updateModelFields({applyDefaults = false} = {}) {
   $("#reasoning-field").hidden = provider !== "qwen" && provider !== "auto";
 }
 
+function runtimeTransitionText(runtime) {
+  if (!runtime || !runtime.generation) return "Runtime Generation 尚未就绪";
+  const labels = {
+    ready: "已就绪",
+    switching: "正在切换",
+    deferred: "等待活动任务结束",
+    error: "需要检查",
+    stopped: "已停止",
+  };
+  const phase = labels[runtime.phase] || runtime.phase || "未知";
+  const active = runtime.active_leases ? ` · ${runtime.active_leases} 个活动任务` : "";
+  return `Generation ${runtime.generation} · ${phase}${active}`;
+}
+
+function configurationErrorMessage(payload, fallback = "保存失败") {
+  const detail = payload?.detail;
+  if (typeof detail === "string") return detail;
+  if (detail?.message) return detail.message;
+  if (detail?.code === "runtime_busy") return "当前有任务正在运行，配置未保存；请稍后重试。";
+  return fallback;
+}
+
 async function loadModelConfig() {
   elements.modelFeedback.textContent = "正在读取配置…";
   try {
@@ -1634,6 +1656,7 @@ async function loadModelConfig() {
     elements.modelKey.value = "";
     const configured = config.active_provider === "openai" ? config.openai_key_configured : config.qwen_key_configured;
     $("#key-status").textContent = configured ? "Key 已配置；留空保持不变" : "Key 尚未配置";
+    $("#model-runtime-status").textContent = runtimeTransitionText(config.runtime);
     elements.modelFeedback.textContent = "";
     updateModelFields();
   } catch { elements.modelFeedback.textContent = "配置读取失败"; }
@@ -1651,8 +1674,12 @@ async function saveModelConfig(event) {
         temperature:Number(elements.temperature.value)}),
     });
     const payload = await response.json();
-    if (!response.ok) throw new Error(payload.detail || "保存失败");
-    elements.modelFeedback.textContent = `已保存 / ACTIVE: ${payload.active_provider}`;
+    if (!response.ok) throw new Error(configurationErrorMessage(payload));
+    const action = payload.status === "skipped" ? "配置未变化" : "已应用";
+    elements.modelFeedback.textContent =
+      `${action} / ACTIVE: ${payload.active_provider} / Generation ${payload.generation}`;
+    $("#model-runtime-status").textContent =
+      `Generation ${payload.generation} · ${payload.status === "skipped" ? "无需切换" : "已就绪"}`;
     elements.modelKey.value = "";
     await loadStatus();
   } catch (error) { elements.modelFeedback.textContent = error.message; }
@@ -1690,6 +1717,7 @@ async function loadIntegrationConfig() {
     integrationStatus("kimi", config.kimi_available, config.enable_kimi_tool);
     integrationStatus("cursor", config.cursor_available, config.enable_cursor_cloud_tool);
     integrationStatus("n8n", config.n8n_available, Boolean(config.n8n_webhook_url));
+    $("#integration-runtime-status").textContent = runtimeTransitionText(config.runtime);
     elements.integrationFeedback.textContent = "";
   } catch (error) {
     elements.integrationFeedback.textContent = error.message;
@@ -1720,8 +1748,10 @@ async function saveIntegrationConfig(event) {
       }),
     });
     const payload = await response.json();
-    if (!response.ok) throw new Error(payload.detail || "保存失败");
-    elements.integrationFeedback.textContent = "已保存，Agent 工具已热加载";
+    if (!response.ok) throw new Error(configurationErrorMessage(payload));
+    elements.integrationFeedback.textContent = payload.status === "skipped"
+      ? `配置未变化 / Generation ${payload.generation}`
+      : `已应用，Agent 工具已加载 / Generation ${payload.generation}`;
     await Promise.all([loadIntegrationConfig(), loadStatus()]);
   } catch (error) {
     elements.integrationFeedback.textContent = error.message;

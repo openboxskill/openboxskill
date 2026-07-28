@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -31,6 +33,11 @@ class RelayConfig:
     retention_seconds: int = 86_400
     database_path: str | None = None
     blob_root: str | None = None
+    blob_ttl_seconds: int = 86_400
+    blob_per_party_quota_bytes: int = 1024 * 1024 * 1024
+    blob_total_quota_bytes: int = 2 * 1024 * 1024 * 1024
+    blob_min_free_bytes: int = 64 * 1024 * 1024
+    blob_cleanup_interval_seconds: int = 60
 
     @classmethod
     def from_environment(cls) -> RelayConfig:
@@ -40,6 +47,30 @@ class RelayConfig:
             retention_seconds=int(os.getenv("BIGBOX_RELAY_RETENTION_SECONDS", "86400")),
             database_path=os.getenv("BIGBOX_RELAY_DB_PATH") or None,
             blob_root=os.getenv("BIGBOX_RELAY_BLOB_ROOT") or None,
+            blob_ttl_seconds=int(
+                os.getenv("BIGBOX_RELAY_BLOB_TTL_SECONDS", "86400")
+            ),
+            blob_per_party_quota_bytes=int(
+                os.getenv(
+                    "BIGBOX_RELAY_BLOB_PER_PARTY_QUOTA_BYTES",
+                    str(1024 * 1024 * 1024),
+                )
+            ),
+            blob_total_quota_bytes=int(
+                os.getenv(
+                    "BIGBOX_RELAY_BLOB_TOTAL_QUOTA_BYTES",
+                    str(2 * 1024 * 1024 * 1024),
+                )
+            ),
+            blob_min_free_bytes=int(
+                os.getenv(
+                    "BIGBOX_RELAY_BLOB_MIN_FREE_BYTES",
+                    str(64 * 1024 * 1024),
+                )
+            ),
+            blob_cleanup_interval_seconds=int(
+                os.getenv("BIGBOX_RELAY_BLOB_CLEANUP_INTERVAL_SECONDS", "60")
+            ),
         )
 
 
@@ -48,7 +79,35 @@ def create_app(config: RelayConfig | None = None) -> FastAPI:
     if not config.phone_token or not config.computer_token:
         raise RuntimeError("Relay phone and computer tokens must be configured")
 
-    app = FastAPI(title="Bigbox Relay", version="0.1.0", docs_url=None, redoc_url=None)
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        async def cleanup_loop() -> None:
+            while True:
+                await asyncio.sleep(max(1, config.blob_cleanup_interval_seconds))
+                store = application.state.blobs
+                if store is not None:
+                    await asyncio.to_thread(store.cleanup_expired)
+
+        blob_store_value = application.state.blobs
+        if blob_store_value is not None:
+            await asyncio.to_thread(blob_store_value.cleanup_expired)
+        task = asyncio.create_task(cleanup_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    app = FastAPI(
+        title="Bigbox Relay",
+        version="0.8.0",
+        docs_url=None,
+        redoc_url=None,
+        lifespan=lifespan,
+    )
     app.state.config = config
     app.state.store = (
         SqliteRelayStore(
@@ -58,7 +117,17 @@ def create_app(config: RelayConfig | None = None) -> FastAPI:
         if config.database_path
         else RelayStore(retention_seconds=config.retention_seconds)
     )
-    app.state.blobs = BlobStore(config.blob_root) if config.blob_root else None
+    app.state.blobs = (
+        BlobStore(
+            config.blob_root,
+            ttl_seconds=config.blob_ttl_seconds,
+            per_party_quota_bytes=config.blob_per_party_quota_bytes,
+            total_quota_bytes=config.blob_total_quota_bytes,
+            min_free_bytes=config.blob_min_free_bytes,
+        )
+        if config.blob_root
+        else None
+    )
 
     def authenticated_party(
         request: Request,
@@ -75,8 +144,28 @@ def create_app(config: RelayConfig | None = None) -> FastAPI:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
+    def health(request: Request) -> dict[str, object]:
+        blobs = request.app.state.blobs
+        blob_readiness = (
+            blobs.readiness()
+            if blobs is not None
+            else {"status": "disabled"}
+        )
+        return {
+            "status": (
+                "ready"
+                if blob_readiness["status"] in {"ready", "disabled"}
+                else "degraded"
+            ),
+            "blobs": blob_readiness,
+        }
+
+    @app.get("/ready")
+    def ready(request: Request) -> dict[str, object]:
+        result = health(request)
+        if result["status"] != "ready":
+            raise HTTPException(status_code=503, detail=result)
+        return result
 
     @app.post("/v1/messages", response_model=QueuedEnvelope, status_code=201)
     def enqueue(
@@ -146,6 +235,8 @@ def create_app(config: RelayConfig | None = None) -> FastAPI:
             return blob_store(request).initialize(payload)
         except BlobConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/v1/blobs/{blob_id}", response_model=BlobStatus)
     def blob_status(

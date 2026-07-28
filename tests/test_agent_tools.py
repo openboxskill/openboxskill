@@ -46,7 +46,9 @@ def test_agent_executes_model_tool_call_and_returns_final_answer():
                         }
                     ],
                 )
-            assert messages[-1].content == "工具可用"
+            tool_result = __import__("json").loads(messages[-1].content)
+            assert tool_result["success"] is True
+            assert tool_result["output"] == "工具可用"
             return SimpleNamespace(content="我已经调用工具。", tool_calls=[])
 
     class FakeModel:
@@ -70,17 +72,15 @@ def test_agent_executes_model_tool_call_and_returns_final_answer():
     result = agent.run("调用工具", "research")
 
     assert result["result"] == "我已经调用工具。"
-    assert result["tool_trace"] == [
-        {
-            "name": "echo_tool",
-            "success": True,
-            "duration_ms": result["tool_trace"][0]["duration_ms"],
-            "summary": "工具可用",
-            "approval_id": None,
-            "approval": "not_required",
-            "risk_level": "read",
-        }
-    ]
+    trace = result["tool_trace"][0]
+    assert trace["name"] == "echo_tool"
+    assert trace["success"] is True
+    assert trace["approval"] == "not_required"
+    assert trace["risk_level"] == "read"
+    assert trace["policy_decision"] == "granted"
+    assert trace["exit_code"] is None
+    assert trace["changed_paths"] == []
+    assert trace["error"] is None
 
 
 def test_large_tool_result_is_truncated_before_returning_to_model():
@@ -199,6 +199,21 @@ def test_file_listing_hides_protected_runtime_paths(tmp_path):
     assert result == [str(tmp_path / "visible.txt")]
 
 
+def test_file_tool_blocks_common_credential_and_private_key_paths(tmp_path):
+    files = FileTool(tmp_path)
+    protected = [
+        ".npmrc",
+        ".pypirc",
+        ".aws/credentials",
+        ".ssh/id_ed25519",
+        "service-private_key.pem",
+    ]
+
+    for relative_path in protected:
+        with pytest.raises(ValueError, match="Protected"):
+            files.read_text(relative_path)
+
+
 def test_workspace_tools_include_files_commands_and_codex(tmp_path):
     tools = build_workspace_tools(
         Settings(
@@ -282,7 +297,8 @@ def test_project_command_allows_tests_but_blocks_arbitrary_python(tmp_path):
     command = ProjectCommandTool(tmp_path)
 
     result = command.run("python", ["-m", "compileall", "-q", "."])
-    assert "exit_code=0" in result
+    assert result["success"] is True
+    assert result["exit_code"] == 0
 
     try:
         command.run("python", ["-c", "print('unsafe')"])
@@ -332,7 +348,8 @@ def test_file_and_full_command_tools_use_authorized_external_root(tmp_path):
         ["-c", "print('ok')"],
         working_directory=str(external),
     )
-    assert "exit_code=0" in result
+    assert result["success"] is True
+    assert result["exit_code"] == 0
 
 
 def test_file_tool_deletes_exact_target_but_not_authorized_root(tmp_path):
@@ -340,7 +357,10 @@ def test_file_tool_deletes_exact_target_but_not_authorized_root(tmp_path):
     target = tmp_path / "generated.txt"
     target.write_text("temporary", encoding="utf-8")
 
-    assert files.delete_path(str(target)).startswith("deleted:")
+    receipt = files.delete_path(str(target))
+    assert receipt["success"] is True
+    assert str(target) in receipt["changed_paths"]
+    assert receipt["metadata"]["before_sha256"]
     assert not target.exists()
 
     try:
@@ -349,6 +369,32 @@ def test_file_tool_deletes_exact_target_but_not_authorized_root(tmp_path):
         assert "cannot be deleted" in str(exc)
     else:
         raise AssertionError("authorized root deletion must be blocked")
+
+
+def test_file_write_returns_before_and_after_hash_receipt(tmp_path):
+    files = FileTool(tmp_path)
+    target = tmp_path / "result.txt"
+    target.write_text("before", encoding="utf-8")
+
+    receipt = files.write_text("result.txt", "after")
+
+    assert receipt["success"] is True
+    assert receipt["changed_paths"] == [str(target)]
+    assert receipt["metadata"]["before_sha256"]
+    assert receipt["metadata"]["after_sha256"]
+    assert receipt["metadata"]["before_sha256"] != receipt["metadata"]["after_sha256"]
+
+
+def test_project_command_nonzero_exit_is_structured_failure(tmp_path):
+    script = tmp_path / "fail.py"
+    script.write_text("raise SystemExit(9)", encoding="utf-8")
+    command = ProjectCommandTool(tmp_path, mode="full")
+
+    result = command.run("python", [str(script)])
+
+    assert result["success"] is False
+    assert result["exit_code"] == 9
+    assert result["error"] is not None
 
 
 def test_full_command_scrubs_credentials(monkeypatch, tmp_path):
@@ -361,5 +407,5 @@ def test_full_command_scrubs_credentials(monkeypatch, tmp_path):
 
     result = command.run("python", ["probe.py"])
 
-    assert "must-not-leak" not in result
-    assert "clean" in result
+    assert "must-not-leak" not in str(result)
+    assert "clean" in result["output"]

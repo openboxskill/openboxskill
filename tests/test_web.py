@@ -387,6 +387,55 @@ def test_ag_ui_stream_emits_lifecycle_routing_and_text_events(tmp_path):
     ]
 
 
+def test_ag_ui_holds_runtime_generation_lease_until_stream_finishes(
+    monkeypatch,
+    tmp_path,
+):
+    original_ainvoke = AgentGraph.ainvoke
+    started = threading.Event()
+    release = threading.Event()
+
+    async def slow_ainvoke(self, *args, **kwargs):
+        started.set()
+        await asyncio.to_thread(release.wait, 5)
+        return await original_ainvoke(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentGraph, "ainvoke", slow_ainvoke)
+    payload = {
+        "threadId": "thread-generation",
+        "runId": "run-generation",
+        "state": {},
+        "messages": [{"id": "user-generation", "role": "user", "content": "写计划"}],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+    response_box = {}
+
+    with make_client(tmp_path) as client:
+        worker = threading.Thread(
+            target=lambda: response_box.setdefault(
+                "response",
+                client.post("/api/ag-ui", json=payload),
+            )
+        )
+        worker.start()
+        try:
+            assert started.wait(timeout=2)
+            container = client.app.state.container
+            registry = container.run_registry
+            assert registry.runtime_for("run-generation") is container.runtime
+            assert registry.generation_for("run-generation") == 1
+            assert container.diagnostics()["active_leases"] == 1
+        finally:
+            release.set()
+            worker.join(timeout=10)
+
+        assert worker.is_alive() is False
+        assert response_box["response"].status_code == 200
+        assert container.diagnostics()["active_leases"] == 0
+
+
 def test_delete_session_removes_messages_and_summary(tmp_path):
     with make_client(tmp_path) as client:
         created = client.post(
@@ -660,6 +709,19 @@ def test_frontend_contains_process_local_approval_state_machine(tmp_path):
     assert ".approval-card" in styles.text
 
 
+def test_frontend_exposes_runtime_generation_and_safe_config_errors(tmp_path):
+    with make_client(tmp_path) as client:
+        script = client.get("/static/app.js")
+        page = client.get("/")
+
+    assert 'id="model-runtime-status"' in page.text
+    assert 'id="integration-runtime-status"' in page.text
+    assert "runtimeTransitionText" in script.text
+    assert "configurationErrorMessage" in script.text
+    assert "Generation" in script.text
+    assert "当前有任务正在运行" in script.text
+
+
 def test_attachment_upload_can_be_used_by_ag_ui(tmp_path):
     with make_client(tmp_path) as client:
         uploaded = client.post(
@@ -706,13 +768,113 @@ def test_model_config_is_masked_and_persisted(tmp_path):
             },
         )
         config = client.get("/api/model-config")
+        runtime_status = client.get("/api/status")
 
     assert response.status_code == 200
+    assert response.json()["status"] == "applied"
+    assert response.json()["generation"] == 2
     assert response.json()["active_provider"] == "qwen"
     assert config.json()["qwen_key_configured"] is True
     assert "test-secret-key" not in config.text
+    assert runtime_status.json()["runtime"]["generation"] == 2
+    assert runtime_status.json()["runtime"]["phase"] == "ready"
     env_text = (tmp_path / ".env").read_text(encoding="utf-8")
     assert "QWEN_API_KEY=test-secret-key" in env_text
+
+
+def test_identical_model_config_skips_runtime_and_env_write(tmp_path):
+    with make_client(tmp_path) as client:
+        original_runtime = client.app.state.container.runtime
+        response = client.put(
+            "/api/model-config",
+            json={
+                "provider": "local",
+                "model": "local-planner",
+                "reasoning_effort": "medium",
+                "temperature": 0.2,
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "skipped",
+        "reason": "unchanged",
+        "generation": 1,
+        "active_provider": "local",
+        "key_updated": False,
+    }
+    assert client.app.state.container.runtime is original_runtime
+    assert not (tmp_path / ".env").exists()
+
+
+def test_model_config_busy_keeps_settings_and_env_unchanged(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("ORIGINAL=value\n", encoding="utf-8")
+
+    with make_client(tmp_path) as client:
+        container = client.app.state.container
+        original_runtime = container.runtime
+        lease = client.portal.call(container.acquire_runtime)
+        try:
+            response = client.put(
+                "/api/model-config",
+                json={
+                    "provider": "openai",
+                    "model": "gpt-5",
+                    "api_key": "must-not-persist",
+                    "reasoning_effort": "medium",
+                    "temperature": 0.2,
+                },
+            )
+        finally:
+            client.portal.call(container.release_runtime, lease)
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "runtime_busy"
+    assert response.json()["detail"]["active_leases"] == 1
+    assert container.runtime is original_runtime
+    assert container.settings.llm_provider == "local"
+    assert env_path.read_text(encoding="utf-8") == "ORIGINAL=value\n"
+    assert "must-not-persist" not in response.text
+
+
+def test_model_config_candidate_failure_keeps_old_runtime_and_env(
+    monkeypatch,
+    tmp_path,
+):
+    env_path = tmp_path / ".env"
+    env_path.write_text("ORIGINAL=value\n", encoding="utf-8")
+
+    with make_client(tmp_path) as client:
+        container = client.app.state.container
+        original_runtime = container.runtime
+        original_builder = container._build_runtime
+
+        def fail_build(candidate_settings):
+            if candidate_settings.openai_model == "gpt-5":
+                raise RuntimeError("candidate secret must not escape")
+            return original_builder(candidate_settings)
+
+        monkeypatch.setattr(container, "_build_runtime", fail_build)
+        response = client.put(
+            "/api/model-config",
+            json={
+                "provider": "openai",
+                "model": "gpt-5",
+                "api_key": "must-not-persist",
+                "reasoning_effort": "medium",
+                "temperature": 0.2,
+            },
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "runtime_apply_failed"
+    assert response.json()["detail"]["stage"] == "build"
+    assert "candidate secret" not in response.text
+    assert container.runtime is not original_runtime
+    assert container.generation == 1
+    assert container.settings.llm_provider == "local"
+    assert env_path.read_text(encoding="utf-8") == "ORIGINAL=value\n"
 
 
 def test_environment_config_rejects_newline_injection(tmp_path):
@@ -792,6 +954,8 @@ def test_integration_config_masks_keys_and_hot_reloads(tmp_path):
         config = client.get("/api/integration-config")
 
     assert response.status_code == 200
+    assert response.json()["status"] == "applied"
+    assert response.json()["generation"] == 2
     assert config.json()["cursor_key_configured"] is True
     assert config.json()["factory_key_configured"] is True
     assert "test-secret" not in config.text
@@ -799,6 +963,38 @@ def test_integration_config_masks_keys_and_hot_reloads(tmp_path):
     assert "CURSOR_API_KEY=cursor-test-secret" in env_text
     assert "FACTORY_API_KEY=factory-test-secret" in env_text
     assert "N8N_API_KEY=n8n-test-secret" in env_text
+
+
+def test_integration_commit_failure_rolls_back_runtime_and_env(
+    monkeypatch,
+    tmp_path,
+):
+    env_path = tmp_path / ".env"
+    env_path.write_text("ORIGINAL=value\n", encoding="utf-8")
+
+    def fail_commit(_transaction):
+        raise OSError("disk secret must not escape")
+
+    monkeypatch.setattr("web.configuration.EnvFileTransaction.commit", fail_commit)
+    with make_client(tmp_path) as client:
+        container = client.app.state.container
+        original_runtime = container.runtime
+        response = client.put(
+            "/api/integration-config",
+            json={
+                "enable_codex_tool": False,
+                "cursor_base_url": "https://api.cursor.com",
+            },
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "runtime_apply_failed"
+    assert response.json()["detail"]["stage"] == "commit"
+    assert "disk secret" not in response.text
+    assert container.runtime is not original_runtime
+    assert container.generation == 1
+    assert container.settings.enable_codex_tool is True
+    assert env_path.read_text(encoding="utf-8") == "ORIGINAL=value\n"
 
 
 def test_integration_config_rejects_insecure_cursor_url(tmp_path):
@@ -842,12 +1038,39 @@ def test_capability_api_manages_skills_and_mcp(tmp_path):
     assert snapshot.status_code == 200
     assert toggled.json()["enabled"] is False
     assert original_runtime is not None
-    assert runtime_after_skill_toggle is None
+    assert runtime_after_skill_toggle is not None
+    assert runtime_after_skill_toggle is not original_runtime
     assert created.status_code == 201
     assert created.json()["environment_keys"] == ["TOKEN"]
     assert "secret" not in created.text
     assert tested.json()["ok"] is True
     assert deleted.status_code == 204
+
+
+def test_capability_rebuild_is_deferred_while_runtime_lease_is_active(tmp_path):
+    with make_client(tmp_path) as client:
+        container = client.app.state.container
+        original_runtime = container.runtime
+        skill_id = client.get("/api/capabilities").json()["skills"][0]["id"]
+        lease = client.portal.call(container.acquire_runtime)
+        response = client.put(
+            f"/api/capabilities/skills/{skill_id}",
+            json={"enabled": False},
+        )
+
+        assert response.status_code == 200
+        transition = response.json()["runtime_transition"]
+        assert transition["status"] == "deferred"
+        assert transition["reason"] == "skill_toggled"
+        assert transition["active_leases"] == 1
+        assert container.runtime is original_runtime
+        assert container.diagnostics()["pending_rebuild"] is True
+
+        client.portal.call(container.release_runtime, lease)
+
+        assert container.runtime is not original_runtime
+        assert container.generation == 2
+        assert container.diagnostics()["pending_rebuild"] is False
 
 
 def test_permission_api_persists_authorized_directory(tmp_path):

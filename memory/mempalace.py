@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from core.trust import redact_data, redact_text
 from memory.memory import MemoryManager
 from memory.qdrant_knowledge import build_qdrant_knowledge_index
 
@@ -171,7 +172,9 @@ class MemPalaceMemory:
             if error := response.get("error"):
                 raise RuntimeError(f"MemPalace search failed: {error}")
             result = response.get("results", [])
-        memories = result if isinstance(result, list) else [{"text": str(result)}]
+        memories = redact_data(
+            result if isinstance(result, list) else [{"text": str(result)}]
+        )
         for item in memories:
             item.setdefault("wing", wing)
             item.setdefault("room", room)
@@ -192,7 +195,9 @@ class MemPalaceMemory:
                 from mempalace.layers import MemoryStack
 
                 value = MemoryStack(palace_path=self.palace_path).wake_up(wing=self.wing)
-            self._wake_up_cache = str(value)[: self.wake_up_max_characters]
+            self._wake_up_cache = redact_text(str(value))[
+                : self.wake_up_max_characters
+            ]
         return self._wake_up_cache
 
     def archive(
@@ -217,10 +222,11 @@ class MemPalaceMemory:
             "error",
             "retry",
         }
-        filtered_result = {
+        filtered_result = redact_data({
             key: value for key, value in result.copy().items()
             if key not in _SYSTEM_FIELDS
-        }
+        })
+        safe_user_input = redact_text(user_input)
         if not filtered_result or set(filtered_result) == {"status"}:
             return
 
@@ -239,7 +245,7 @@ class MemPalaceMemory:
         )
 
         # --- Layer 2: memory-worthiness gate -------------------------------
-        if not _is_worth_archiving(user_input, agent_content):
+        if not _is_worth_archiving(safe_user_input, agent_content):
             logger.debug(
                 "Skipping archive for agent=%s (not worth remembering)", agent,
             )
@@ -256,7 +262,7 @@ class MemPalaceMemory:
                 f"- timestamp: {timestamp.isoformat()}\n"
                 f"- wing: {self.wing}\n"
                 f"- agent: {agent}\n"
-                f"## User\n{user_input}\n"
+                f"## User\n{safe_user_input}\n"
                 "## Agent\n"
                 f"{agent_content}\n"
             ),
@@ -301,7 +307,7 @@ class MemPalaceMemory:
                 self._mine_event(event)
             except Exception as exc:
                 event["status"] = "failed"
-                event["error"] = f"{type(exc).__name__}: {exc}"
+                event["error"] = redact_text(f"{type(exc).__name__}: {exc}")
                 counts["failed"] += 1
                 logger.exception("MemPalace mining failed for event %s", event["id"])
             else:
@@ -456,7 +462,7 @@ class MemPalaceMemory:
         path = self.outbox_dir / f"{event['id']}.json"
         temporary = path.with_suffix(".json.tmp")
         temporary.write_text(
-            json.dumps(event, ensure_ascii=False, indent=2),
+            json.dumps(redact_data(event), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         temporary.replace(path)

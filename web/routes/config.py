@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from dotenv import set_key
 from fastapi import APIRouter, HTTPException, Request
 
+from web.configuration import EnvFileTransaction, build_settings_candidate
 from web.dependencies import AppServices
+from web.runtime import RuntimeApplyError, RuntimeBusyError
 from web.schemas import IntegrationConfigRequest, ModelConfigRequest
 
 
@@ -16,6 +17,50 @@ def create_config_router(services: AppServices) -> APIRouter:
     settings = services.settings
     container = services.container
     env_path = services.env_path
+
+    async def apply_candidate(
+        candidate,
+        env_values: dict[str, str],
+        *,
+        reason: str,
+    ) -> dict[str, Any]:
+        try:
+            with EnvFileTransaction(env_path) as transaction:
+                transaction.set_many(env_values)
+                return await container.apply_settings(
+                    candidate,
+                    commit=transaction.commit,
+                    reason=reason,
+                )
+        except RuntimeBusyError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "runtime_busy",
+                    "message": "当前有任务正在运行，配置未保存；请在任务结束后重试。",
+                    "active_leases": exc.active_leases,
+                },
+            ) from exc
+        except RuntimeApplyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "runtime_apply_failed",
+                    "message": "新配置未能启用，已保留原配置。",
+                    "stage": exc.stage,
+                    "error_type": exc.error_type,
+                    "rollback_failed": exc.rollback_failed,
+                },
+            ) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "config_persistence_failed",
+                    "message": "配置文件暂时无法写入，原配置未改变。",
+                    "error_type": type(exc).__name__,
+                },
+            ) from exc
 
     @router.get("/api/status")
     def status(request: Request) -> dict[str, Any]:
@@ -42,6 +87,7 @@ def create_config_router(services: AppServices) -> APIRouter:
             ],
             "capabilities": runtime.capabilities,
             "online": settings.online_mode,
+            "runtime": container.diagnostics(),
         }
 
     @router.get("/api/usage")
@@ -104,6 +150,7 @@ def create_config_router(services: AppServices) -> APIRouter:
             ),
             "qwen_key_configured": bool(settings.qwen_api_key),
             "openai_key_configured": bool(settings.openai_api_key),
+            "runtime": container.diagnostics(),
         }
 
     @router.put("/api/model-config")
@@ -127,12 +174,16 @@ def create_config_router(services: AppServices) -> APIRouter:
                 detail="local-planner is only valid for the local provider",
             )
 
-        settings.llm_provider = provider
+        updates: dict[str, Any] = {"llm_provider": provider}
         env_values = {"LLM_PROVIDER": provider}
         if provider in {"qwen", "auto"}:
-            settings.qwen_model = payload.model
-            settings.qwen_reasoning_effort = payload.reasoning_effort
-            settings.qwen_temperature = payload.temperature
+            updates.update(
+                {
+                    "qwen_model": payload.model,
+                    "qwen_reasoning_effort": payload.reasoning_effort,
+                    "qwen_temperature": payload.temperature,
+                }
+            )
             env_values.update(
                 {
                     "QWEN_MODEL": payload.model,
@@ -141,11 +192,15 @@ def create_config_router(services: AppServices) -> APIRouter:
                 }
             )
             if payload.api_key:
-                settings.qwen_api_key = payload.api_key
+                updates["qwen_api_key"] = payload.api_key
                 env_values["QWEN_API_KEY"] = payload.api_key
         elif provider == "openai":
-            settings.openai_model = payload.model
-            settings.openai_temperature = payload.temperature
+            updates.update(
+                {
+                    "openai_model": payload.model,
+                    "openai_temperature": payload.temperature,
+                }
+            )
             env_values.update(
                 {
                     "OPENAI_MODEL": payload.model,
@@ -153,17 +208,24 @@ def create_config_router(services: AppServices) -> APIRouter:
                 }
             )
             if payload.api_key:
-                settings.openai_api_key = payload.api_key
+                updates["openai_api_key"] = payload.api_key
                 env_values["OPENAI_API_KEY"] = payload.api_key
 
-        env_path.touch(exist_ok=True)
-        for key, value in env_values.items():
-            set_key(str(env_path), key, value, quote_mode="never")
-        await request.app.state.container.reset()
+        try:
+            candidate = build_settings_candidate(settings, updates)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid model configuration") from exc
+        transition = await apply_candidate(
+            candidate,
+            env_values,
+            reason="model_config",
+        )
         return {
-            "status": "saved",
+            **transition,
             "active_provider": settings.active_provider,
-            "key_updated": bool(payload.api_key),
+            "key_updated": (
+                transition["status"] == "applied" and bool(payload.api_key)
+            ),
         }
 
     @router.get("/api/integration-config")
@@ -197,6 +259,7 @@ def create_config_router(services: AppServices) -> APIRouter:
             "n8n_available": bool(
                 "call_n8n_webhook" in container.runtime.capabilities.get("work_agent", [])
             ),
+            "runtime": container.diagnostics(),
         }
 
     @router.put("/api/integration-config")
@@ -221,14 +284,14 @@ def create_config_router(services: AppServices) -> APIRouter:
                     detail=f"{label} must be an HTTP(S) URL",
                 )
 
-        plain_values = {
-            "ENABLE_CODEX_TOOL": payload.enable_codex_tool,
-            "ENABLE_FACTORY_TOOL": payload.enable_factory_tool,
+        plain_values: dict[str, str] = {
+            "ENABLE_CODEX_TOOL": str(payload.enable_codex_tool).lower(),
+            "ENABLE_FACTORY_TOOL": str(payload.enable_factory_tool).lower(),
             "FACTORY_MODEL": payload.factory_model or "",
             "FACTORY_AUTONOMY": payload.factory_autonomy,
-            "ENABLE_KIMI_TOOL": payload.enable_kimi_tool,
+            "ENABLE_KIMI_TOOL": str(payload.enable_kimi_tool).lower(),
             "KIMI_MODEL": payload.kimi_model or "",
-            "ENABLE_CURSOR_CLOUD_TOOL": payload.enable_cursor_cloud_tool,
+            "ENABLE_CURSOR_CLOUD_TOOL": str(payload.enable_cursor_cloud_tool).lower(),
             "CURSOR_BASE_URL": payload.cursor_base_url,
             "CURSOR_MODEL": payload.cursor_model or "",
             "N8N_WEBHOOK_URL": payload.n8n_webhook_url or "",
@@ -238,7 +301,7 @@ def create_config_router(services: AppServices) -> APIRouter:
             "CURSOR_API_KEY": payload.cursor_api_key,
             "N8N_API_KEY": payload.n8n_api_key,
         }
-        for field, value in {
+        updates: dict[str, Any] = {
             "enable_codex_tool": payload.enable_codex_tool,
             "enable_factory_tool": payload.enable_factory_tool,
             "factory_model": payload.factory_model or None,
@@ -249,27 +312,38 @@ def create_config_router(services: AppServices) -> APIRouter:
             "cursor_base_url": payload.cursor_base_url,
             "cursor_model": payload.cursor_model or None,
             "n8n_webhook_url": payload.n8n_webhook_url or None,
-        }.items():
-            setattr(settings, field, value)
+        }
+        secret_fields = {
+            "FACTORY_API_KEY": "factory_api_key",
+            "CURSOR_API_KEY": "cursor_api_key",
+            "N8N_API_KEY": "n8n_api_key",
+        }
+        env_values = dict(plain_values)
         for env_name, value in secret_values.items():
-            if value:
-                setattr(settings, env_name.casefold(), value)
+            if not value:
+                continue
+            updates[secret_fields[env_name]] = value
+            env_values[env_name] = value
 
-        env_path.touch(exist_ok=True)
-        for key, value in plain_values.items():
-            set_key(
-                str(env_path),
-                key,
-                str(value).lower() if isinstance(value, bool) else value,
-                quote_mode="never",
-            )
-        for key, value in secret_values.items():
-            if value:
-                set_key(str(env_path), key, value, quote_mode="never")
-        await request.app.state.container.reset()
+        try:
+            candidate = build_settings_candidate(settings, updates)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid integration configuration",
+            ) from exc
+        transition = await apply_candidate(
+            candidate,
+            env_values,
+            reason="integration_config",
+        )
         return {
-            "status": "saved",
-            "secrets_updated": [key for key, value in secret_values.items() if value],
+            **transition,
+            "secrets_updated": (
+                [key for key, value in secret_values.items() if value]
+                if transition["status"] == "applied"
+                else []
+            ),
         }
 
     return router

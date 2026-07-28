@@ -9,6 +9,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from core.trust import redact_data
+
 
 def _empty_totals() -> dict[str, int]:
     return {
@@ -54,7 +56,9 @@ class UsageManager:
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+                handle.write(
+                    json.dumps(redact_data(event), ensure_ascii=False) + "\n"
+                )
 
     def summary(self) -> dict[str, Any]:
         """Aggregate all valid events by provider."""

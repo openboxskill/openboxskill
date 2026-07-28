@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from pathlib import Path
 
@@ -9,12 +10,36 @@ from pathlib import Path
 class FileTool:
     """Read and write text files beneath explicitly authorized roots."""
 
-    _PROTECTED_FRAGMENTS = ("credential", "secret", "api_key", "apikey")
+    _PROTECTED_FRAGMENTS = (
+        "credential",
+        "secret",
+        "api_key",
+        "apikey",
+        "private_key",
+        "access_token",
+        "refresh_token",
+    )
     _PROTECTED_NAMES = frozenset(
         {
             "checkpoints.sqlite",
             "checkpoints.sqlite-shm",
             "checkpoints.sqlite-wal",
+            ".aws",
+            ".azure",
+            ".gcloud",
+            "gcloud",
+            ".netrc",
+            ".npmrc",
+            ".pypirc",
+            ".ssh",
+            "authorized_keys",
+            "credentials",
+            "credentials.json",
+            "id_dsa",
+            "id_ecdsa",
+            "id_ed25519",
+            "id_rsa",
+            "known_hosts",
             "mempalace_inbox",
             "mempalace_outbox",
             "qdrant",
@@ -78,12 +103,21 @@ class FileTool:
         """Read a UTF-8 file inside the workspace."""
         return self._resolve(relative_path).read_text(encoding="utf-8")
 
-    def write_text(self, relative_path: str, content: str) -> str:
-        """Write a UTF-8 file inside the workspace and return its path."""
+    def write_text(self, relative_path: str, content: str) -> dict[str, object]:
+        """Write a UTF-8 file and return hashes suitable for an action receipt."""
         path = self._resolve(relative_path)
+        before_hash = self._sha256(path) if path.is_file() else None
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-        return str(path)
+        return {
+            "success": True,
+            "output": str(path),
+            "changed_paths": [str(path)],
+            "metadata": {
+                "before_sha256": before_hash,
+                "after_sha256": self._sha256(path),
+            },
+        }
 
     def list_files(self, relative_path: str = ".", limit: int = 500) -> list[str]:
         """List files recursively inside a workspace directory."""
@@ -105,18 +139,37 @@ class FileTool:
                 break
         return files
 
-    def delete_path(self, path: str, recursive: bool = False) -> str:
+    def delete_path(self, path: str, recursive: bool = False) -> dict[str, object]:
         """Delete one exact authorized file or directory."""
         target = self._resolve(path)
         if target in self.allowed_roots or target == self.workspace:
             raise ValueError("An authorized root or workspace cannot be deleted")
         if not target.exists():
             raise FileNotFoundError(target)
-        if target.is_dir():
+        was_directory = target.is_dir()
+        before_hash = self._sha256(target) if target.is_file() else None
+        if was_directory:
             if recursive:
                 shutil.rmtree(target)
             else:
                 target.rmdir()
         else:
             target.unlink()
-        return f"deleted: {target}"
+        return {
+            "success": True,
+            "output": f"deleted: {target}",
+            "changed_paths": [str(target)],
+            "metadata": {
+                "before_sha256": before_hash,
+                "after_sha256": None,
+                "was_directory": was_directory,
+            },
+        }
+
+    @staticmethod
+    def _sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()

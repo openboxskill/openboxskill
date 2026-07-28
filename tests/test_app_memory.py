@@ -92,3 +92,29 @@ def test_vector_recall_and_archive_are_connected(tmp_path):
         },
     )
     assert vector.archived[0][1] == "creative_agent"
+
+
+def test_all_memory_persistence_boundaries_share_secret_redaction(tmp_path):
+    memory = MemoryManager(tmp_path / "data")
+    secret = "sk-" + "abcdefghijklmnopqrstuvwxyz123456"
+    memory.save_user_info({"api_key": secret, "note": f"token={secret}"})
+    memory.add_conversation(
+        f"请记录项目接入方案，临时认证是 api_key={secret}，后续需要统一轮换并补充最小权限策略",
+        "analysis",
+        "knowledge_agent",
+        {
+            "result": (
+                f"接入方案已整理，Authorization: Bearer {secret} 不会写入持久层；"
+                "后续按环境分离认证、轮换密钥并记录审计事件。"
+            )
+        },
+    )
+    memory.add_knowledge("safe.md", f"private_key={secret}\n架构说明")
+
+    persisted = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (tmp_path / "data").parent.rglob("*")
+        if path.is_file()
+    )
+    assert secret not in persisted
+    assert "[REDACTED]" in persisted

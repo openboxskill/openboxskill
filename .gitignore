@@ -16,8 +16,13 @@ release/
 .env
 mobile/private/
 mobile/android/.gradle/
+mobile/android/.gradle-bootstrap/
+mobile/android/.kotlin/
 mobile/android/local.properties
 mobile/android/gradle-*-bin*.zip
+
+# Root-level one-off extraction and debugging payloads.
+/tmp_*.json
 
 # Authoritative local runtime data and user content.
 memory/data/*.jsonl
@@ -25,6 +30,7 @@ memory/data/*.json
 memory/data/uploads/
 memory/data/sessions/
 memory/data/checkpoints.sqlite*
+memory/data/actions.sqlite*
 memory/data/tool_outputs/
 memory/data/qdrant/
 !memory/data/.gitkeep

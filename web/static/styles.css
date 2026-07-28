@@ -154,59 +154,103 @@ body{
 }
 .composer-actions{display:flex;align-items:center;gap:8px}
 .green-bottle-stage{
-  --bottle-light:#bfffa7;--bottle-mid:#3fd281;--bottle-deep:#0c6b4d;
-  --bottle-rune:#d5a94f;--bottle-alert:#d0a044;position:relative;isolation:isolate;
-  width:76px;height:70px;display:grid;grid-template-columns:61px 15px;align-items:center;
+  --bottle-light:#d8ffad;--bottle-mid:#48cf7d;--bottle-deep:#07513e;
+  --bottle-rune:#cbb06b;--bottle-alert:#d0a044;position:relative;isolation:isolate;
+  width:80px;height:72px;display:grid;grid-template-columns:64px 16px;align-items:center;
   justify-items:center;z-index:6
 }
 .green-bottle-ground-shadow{
-  position:absolute;left:12px;bottom:0;width:42px;height:8px;border-radius:50%;
-  background:radial-gradient(ellipse,#0a523c55 0 18%,#164d3930 44%,transparent 72%);
-  filter:blur(2px);transform:scaleX(.82);transition:.35s ease;pointer-events:none
+  position:absolute;left:15px;bottom:1px;width:36px;height:6px;border-radius:50%;
+  background:radial-gradient(ellipse,#063c3066 0 14%,#174b3830 48%,transparent 74%);
+  filter:blur(2.4px);transform:scaleX(.78);animation:bottle-shadow-idle 6.4s ease-in-out infinite;
+  transition:.45s ease;pointer-events:none
 }
 .composer .green-bottle-trigger{
-  position:relative;display:grid;width:61px;height:70px;padding:0!important;place-items:center;
+  position:relative;display:grid;width:64px;height:72px;padding:0!important;place-items:center;
   border:0!important;background:transparent!important;color:#174b38!important;cursor:pointer;
-  filter:drop-shadow(0 7px 6px #174b3830);overflow:visible;transform-origin:50% 88%;
-  transition:filter .3s ease,transform .3s cubic-bezier(.2,.8,.2,1)
+  filter:drop-shadow(0 8px 8px #153f3030);overflow:visible;transform-origin:50% 88%;
+  transition:filter .45s ease,transform .45s cubic-bezier(.16,1,.3,1)
 }
-.green-bottle-trigger:hover{transform:translateY(-3px) rotate(-1.5deg);filter:drop-shadow(0 10px 9px #174b3845)}
+.green-bottle-trigger:hover{transform:translateY(-2px);filter:drop-shadow(0 11px 10px #123c3048)}
+.green-bottle-trigger:hover .green-bottle-aura{opacity:.72}
+.green-bottle-trigger:hover .green-bottle-runes{opacity:.82}
+.green-bottle-trigger:active{transform:translateY(0) scale(.97)}
 .green-bottle-trigger:focus-visible,.green-bottle-menu-toggle:focus-visible{
   outline:2px solid #d2a94f;outline-offset:2px;border-radius:50%
 }
-.composer .green-bottle-art{position:absolute;top:-12px;width:56px;height:82px;overflow:visible}
-.green-bottle-body{stroke:#0b533d;stroke-width:1.35;fill-opacity:.86}
-.green-bottle-shine{stroke:#effff6;stroke-width:2.4;stroke-linecap:round;opacity:.68}
-.green-bottle-rim{stroke:#8a6d37;stroke-width:2.3;stroke-linejoin:round}
-.green-bottle-runes{
-  stroke:var(--bottle-rune);stroke-width:1.05;stroke-linecap:round;stroke-linejoin:round;
-  opacity:.7;filter:drop-shadow(0 0 2px #ffe69a);transition:.35s ease
+.composer .green-bottle-art{
+  position:absolute;top:-13px;width:58px;height:84px;overflow:visible;will-change:transform,filter;
+  animation:bottle-idle-float 6.4s cubic-bezier(.45,0,.55,1) infinite
 }
+.green-bottle-aura{
+  opacity:.38;stroke:#81d9ad;stroke-width:.65;transform-origin:39px 67px;
+  transition:opacity .55s ease
+}
+.green-bottle-aura-disc{fill:#88eab009;stroke:#a5e8c255;animation:bottle-aura-breathe 5.2s ease-in-out infinite}
+.green-bottle-orbit{stroke:#d7eec955;stroke-dasharray:2 5}
+.green-bottle-orbit-a{transform-origin:39px 67px;animation:bottle-orbit-idle 15s linear infinite}
+.green-bottle-orbit-b{transform-origin:39px 67px;animation:bottle-orbit-idle 21s linear infinite reverse}
+.green-bottle-body{
+  stroke:#043d31;stroke-width:1.15;fill-opacity:.88;
+  filter:drop-shadow(0 2px 1px #eaffee20) drop-shadow(0 5px 5px #062e2545)
+}
+.green-bottle-inner-edge{stroke:#b9efd633;stroke-width:.7}
+.green-bottle-shine{stroke:#f2fff7;stroke-width:1.6;stroke-linecap:round;opacity:.58}
+.green-bottle-refraction{stroke:#001f1a;stroke-width:1.1;stroke-linecap:round;opacity:.22}
+.green-bottle-neck-shadow{fill:#042e2655}
+.green-bottle-rim{stroke:#5f451f;stroke-width:.55;stroke-linejoin:round}
+.green-bottle-shoulder-band,.green-bottle-foot{
+  stroke:#c7a85f;stroke-width:.8;stroke-linecap:round;opacity:.7
+}
+.green-bottle-runes{
+  stroke:var(--bottle-rune);stroke-width:.82;stroke-linecap:round;stroke-linejoin:round;
+  opacity:.52;filter:drop-shadow(0 0 1px #f8da83aa);transition:.5s ease
+}
+.green-bottle-rune-trace{stroke-dasharray:48;stroke-dashoffset:0}
 .green-bottle-liquid-layer{
   transform:translateY(0);transform-origin:center;transition:transform .7s cubic-bezier(.2,.8,.2,1),
     filter .4s ease
 }
-.green-bottle-liquid-wave{transform-origin:39px 50px;animation:bottle-liquid 3.8s ease-in-out infinite}
-.green-bottle-core{mix-blend-mode:screen;animation:bottle-core-pulse 2.8s ease-in-out infinite}
-.green-bottle-bubbles circle{animation:bottle-bubble 3s ease-in infinite;opacity:0}
-.green-bottle-bubbles circle:nth-child(2){animation-delay:1.1s}
-.green-bottle-bubbles circle:nth-child(3){animation-delay:2s}
-.green-bottle-stars{fill:#ffe7a0;opacity:0;transform-origin:39px 62px}
+.green-bottle-liquid-wave{transform-origin:39px 52px}
+.green-bottle-liquid-wave-back{animation:bottle-liquid-back 5.8s ease-in-out infinite}
+.green-bottle-liquid-wave-front{animation:bottle-liquid-front 4.7s ease-in-out infinite}
+.green-bottle-core{mix-blend-mode:screen;transform-origin:39px 77px;animation:bottle-core-pulse 4.6s ease-in-out infinite}
+.green-bottle-dew{transform-origin:39px 80px;animation:bottle-dew-breathe 5.4s ease-in-out infinite}
+.green-bottle-bubbles circle{animation:bottle-bubble 4.4s ease-in infinite;opacity:0}
+.green-bottle-bubbles circle:nth-child(2){animation-delay:1.25s}
+.green-bottle-bubbles circle:nth-child(3){animation-delay:2.5s}
+.green-bottle-bubbles circle:nth-child(4){animation-delay:3.35s}
+.green-bottle-stars{
+  fill:#f5d985;opacity:.3;transform-origin:39px 67px;animation:bottle-mote-twinkle 4.8s ease-in-out infinite
+}
+.green-bottle-stars circle:nth-child(2n){animation-delay:-1.8s}
 .green-bottle-sprout{
-  stroke:#58ad63;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;
-  opacity:0;transform:translateY(5px) scale(.6);transform-origin:39px 9px;transition:.45s ease
+  stroke:#84d98b;stroke-width:1.1;stroke-linecap:round;stroke-linejoin:round;
+  opacity:0;transform:translateY(5px) scale(.72);transform-origin:39px 15px;transition:.55s ease
 }
 .green-bottle-name{
-  position:absolute;left:50%;bottom:-3px;transform:translateX(-50%);white-space:nowrap;
-  color:#255a47;font:700 10px "STKaiti","KaiTi",serif;letter-spacing:.05em;
-  text-shadow:0 1px #effff7
+  position:absolute;left:50%;bottom:-4px;transform:translateX(-50%);white-space:nowrap;
+  color:#315b4c;font:700 9px "STKaiti","KaiTi",serif;letter-spacing:.16em;
+  text-shadow:0 1px #f4fff9;opacity:.9
 }
 .green-bottle-moonbeam{
-  position:absolute;left:50%;bottom:56px;width:34px;height:min(54vh,520px);
+  position:absolute;left:50%;bottom:57px;width:26px;height:min(56vh,540px);
   transform:translateX(-50%) scaleY(0);transform-origin:bottom;opacity:0;pointer-events:none;
-  background:linear-gradient(180deg,transparent 0,#eaffdf14 22%,#d7ffd765 72%,#fffbd6c7 100%);
-  clip-path:polygon(42% 0,58% 0,100% 100%,0 100%);filter:blur(1px);mix-blend-mode:screen
+  background:
+    linear-gradient(90deg,transparent,#f2ffe94f 43%,#fffbdca8 50%,#deffd752 57%,transparent),
+    linear-gradient(180deg,transparent 0,#edffe821 26%,#ddffd073 76%,#fff7c3c2 100%);
+  clip-path:polygon(44% 0,56% 0,96% 100%,4% 100%);filter:blur(.6px);mix-blend-mode:screen
 }
+.green-bottle-moonbeam::after{
+  content:"";position:absolute;left:50%;inset-block:0;width:1px;transform:translateX(-50%);
+  background:linear-gradient(transparent,#fffbd9c7 55%,#fffef0);box-shadow:0 0 8px #e1ffc7
+}
+.green-bottle-ritual-ring{
+  position:absolute;left:50%;top:42%;width:54px;height:20px;border:1px solid #d9efba;
+  border-radius:50%;opacity:0;pointer-events:none;transform:translate(-50%,-50%) scale(.35);
+  box-shadow:0 0 10px #8ee79b55,inset 0 0 8px #baf2ae44
+}
+.green-bottle-ritual-ring-b{width:42px;height:15px;border-color:#e8cd7f}
 .composer .green-bottle-menu-toggle{
   width:16px;height:28px;display:grid;place-items:center;padding:0!important;border:0!important;
   background:transparent!important;color:#527a6c!important;font-size:12px;cursor:pointer;
@@ -214,7 +258,7 @@ body{
 }
 .green-bottle-menu-toggle:hover{color:#956e27!important;opacity:1;transform:translateY(1px)}
 
-.green-bottle-stage[data-state="healthy"]{--bottle-light:#caff9a;--bottle-mid:#46d77d}
+.green-bottle-stage[data-state="healthy"]{--bottle-light:#ddffad;--bottle-mid:#4bd281}
 .green-bottle-stage[data-state="attention"]{--bottle-light:#ffe38c;--bottle-mid:#d3a13d;--bottle-deep:#8c5d20}
 .green-bottle-stage[data-state="attention"] .green-bottle-liquid-layer{transform:translateY(10px);filter:hue-rotate(-36deg) saturate(.8)}
 .green-bottle-stage[data-state="attention"] .green-bottle-runes{stroke:#b77424;animation:bottle-rune-warning 1.8s ease-in-out infinite}
@@ -222,36 +266,67 @@ body{
 .green-bottle-stage[data-state="critical"] .green-bottle-liquid-layer{transform:translateY(23px);filter:hue-rotate(-92deg) saturate(.82)}
 .green-bottle-stage[data-state="critical"] .green-bottle-runes{stroke:#a33b2e;opacity:.35}
 .green-bottle-stage[data-state="critical"] .green-bottle-art{animation:bottle-critical 2.4s ease-in-out infinite}
-.green-bottle-stage[data-state="diagnosing"] .green-bottle-art{animation:bottle-awaken 2.5s cubic-bezier(.2,.8,.2,1) both}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-art{
+  animation:bottle-awaken 2.5s cubic-bezier(.16,.84,.24,1) both;
+  filter:drop-shadow(0 0 4px #89e6a58c) drop-shadow(0 9px 9px #0a3c2e66)
+}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-aura{opacity:1}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-aura-disc{
+  animation:bottle-aura-open 2.5s cubic-bezier(.16,.84,.24,1) both
+}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-orbit-a{animation:bottle-orbit-rite 1.45s linear infinite}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-orbit-b{animation:bottle-orbit-rite 1.9s linear infinite reverse}
 .green-bottle-stage[data-state="diagnosing"] .green-bottle-runes,
 .green-bottle-stage[data-state="applying"] .green-bottle-runes{
-  opacity:1;stroke:#ffdd76;animation:bottle-rune-scan .72s ease-in-out infinite alternate
+  opacity:1;stroke:#f6d77e;filter:drop-shadow(0 0 3px #ffefae)
 }
-.green-bottle-stage[data-state="diagnosing"] .green-bottle-liquid-wave{animation-duration:.72s}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-rune-trace{
+  animation:bottle-rune-inscribe 1.25s cubic-bezier(.2,.7,.3,1) infinite
+}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-rune-trace-b{animation-delay:.22s}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-liquid-wave{
+  animation:bottle-liquid-vortex .78s ease-in-out infinite alternate
+}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-dew{animation:bottle-dew-rise 2.5s ease-in-out both}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-stars{
+  opacity:1;animation:bottle-stars-rite 2.5s cubic-bezier(.2,.8,.2,1) both
+}
 .green-bottle-stage[data-state="diagnosing"] .green-bottle-moonbeam{
-  animation:bottle-moonfall 2.5s cubic-bezier(.2,.7,.2,1) both
+  animation:bottle-moonfall 2.5s cubic-bezier(.16,.78,.24,1) both
 }
-.green-bottle-stage[data-state="diagnosing"] .green-bottle-ground-shadow{transform:scaleX(1.25);opacity:.3}
-.green-bottle-stage[data-state="applying"] .green-bottle-art{animation:bottle-apply .9s ease-in-out infinite}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-ritual-ring-a{
+  animation:bottle-ritual-ring 1.4s .32s ease-out infinite
+}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-ritual-ring-b{
+  animation:bottle-ritual-ring 1.4s .94s ease-out infinite
+}
+.green-bottle-stage[data-state="diagnosing"] .green-bottle-ground-shadow{
+  animation:none;transform:scaleX(1.16);opacity:.25
+}
+.green-bottle-stage[data-state="applying"] .green-bottle-art{animation:bottle-apply 1.2s cubic-bezier(.4,0,.2,1) infinite}
 .green-bottle-stage[data-state="applying"] .green-bottle-core{animation-duration:.5s}
 .green-bottle-stage[data-state="boosted"] .green-bottle-stars{
-  opacity:1;animation:bottle-stars 4.2s linear infinite
+  opacity:1;animation:bottle-stars 7.5s linear infinite
 }
 .green-bottle-stage[data-state="boosted"] .green-bottle-runes{stroke:#e8b849;opacity:1}
-.green-bottle-stage[data-state="boosted"] .green-bottle-art{filter:drop-shadow(0 0 6px #eec957b0)}
+.green-bottle-stage[data-state="boosted"] .green-bottle-art{
+  filter:drop-shadow(0 0 5px #eec9578f);animation-duration:4.8s
+}
 .green-bottle-stage[data-state="memory_ready"] .green-bottle-sprout{
   opacity:1;transform:translateY(0) scale(1);animation:bottle-sprout 3.2s ease-in-out infinite
 }
-.green-bottle-stage[data-state="memory_ready"] .green-bottle-art{filter:drop-shadow(0 0 5px #75bd7394)}
+.green-bottle-stage[data-state="memory_ready"] .green-bottle-art{filter:drop-shadow(0 0 4px #75bd737d)}
 
 body.green-bottle-ritual::before{
   content:"";position:fixed;inset:0;z-index:44;pointer-events:none;
-  background:radial-gradient(circle at var(--green-bottle-x,70%) var(--green-bottle-y,80%),
-    transparent 0 70px,#123c3021 210px,#08251d52 100%);
-  animation:bottle-veil .35s ease both
+  background:
+    radial-gradient(circle at var(--green-bottle-x,70%) var(--green-bottle-y,80%),
+      transparent 0 66px,#b7e9c00b 108px,#123c3026 240px,#071d194f 100%),
+    linear-gradient(120deg,transparent 28%,#e7f8e408 50%,transparent 72%);
+  backdrop-filter:saturate(.92);animation:bottle-veil .45s ease both
 }
 body.green-bottle-ritual .green-bottle-stage{z-index:55}
-body.green-bottle-ritual .green-bottle-trigger{filter:drop-shadow(0 0 13px #a8ff94)}
+body.green-bottle-ritual .green-bottle-trigger{filter:drop-shadow(0 0 11px #a8ff947d)}
 
 .green-bottle-effect-menu{
   position:absolute;right:1px;bottom:calc(100% + 12px);z-index:60;width:238px;padding:8px;
@@ -338,37 +413,99 @@ body.green-bottle-ritual .green-bottle-trigger{filter:drop-shadow(0 0 13px #a8ff
 }
 .composer .green-bottle-slip>footer button:disabled{opacity:.55;cursor:not-allowed}
 
-@keyframes bottle-liquid{
-  0%,100%{transform:translateX(-2px) rotate(-1deg)}
-  50%{transform:translateX(2px) rotate(1.5deg)}
+@keyframes bottle-idle-float{
+  0%,100%{transform:translateY(0) rotate(-.28deg)}
+  48%{transform:translateY(-2.6px) rotate(.38deg)}
 }
-@keyframes bottle-core-pulse{0%,100%{opacity:.55;transform:scale(.88)}50%{opacity:1;transform:scale(1.08)}}
-@keyframes bottle-bubble{0%{opacity:0;transform:translateY(9px)}25%{opacity:.8}100%{opacity:0;transform:translateY(-22px)}}
+@keyframes bottle-shadow-idle{
+  0%,100%{opacity:.55;transform:scaleX(.78)}
+  48%{opacity:.32;transform:scaleX(.67)}
+}
+@keyframes bottle-aura-breathe{
+  0%,100%{opacity:.34;transform:scale(.95)}
+  50%{opacity:.72;transform:scale(1.025)}
+}
+@keyframes bottle-orbit-idle{to{transform:rotate(360deg)}}
+@keyframes bottle-liquid-back{
+  0%,100%{transform:translateX(-2px) rotate(-.7deg)}
+  50%{transform:translateX(2px) rotate(1deg)}
+}
+@keyframes bottle-liquid-front{
+  0%,100%{transform:translateX(2px) rotate(.65deg)}
+  50%{transform:translateX(-2px) rotate(-.85deg)}
+}
+@keyframes bottle-core-pulse{0%,100%{opacity:.46;transform:scale(.91)}50%{opacity:.84;transform:scale(1.035)}}
+@keyframes bottle-dew-breathe{0%,100%{opacity:.18;transform:translateY(1px)}50%{opacity:.38;transform:translateY(-1px)}}
+@keyframes bottle-bubble{
+  0%{opacity:0;transform:translateY(8px) scale(.7)}
+  24%{opacity:.58}72%{opacity:.28}
+  100%{opacity:0;transform:translateY(-25px) scale(1.05)}
+}
+@keyframes bottle-mote-twinkle{0%,100%{opacity:.16}42%{opacity:.48}70%{opacity:.25}}
 @keyframes bottle-awaken{
-  0%{transform:translateY(0) scale(1) rotate(0)}
-  18%{transform:translateY(-10px) scale(1.1) rotate(-4deg)}
-  42%{transform:translateY(-15px) scale(1.2) rotate(3deg)}
-  72%{transform:translateY(-12px) scale(1.16) rotate(-1deg)}
-  100%{transform:translateY(0) scale(1) rotate(0)}
+  0%{transform:translateY(0) scale(1) rotate(0);filter:brightness(1)}
+  12%{transform:translateY(-3px) scale(1.015) rotate(-.8deg)}
+  30%{transform:translateY(-10px) scale(1.07) rotate(.9deg);filter:brightness(1.08)}
+  58%{transform:translateY(-12px) scale(1.09) rotate(-.45deg);filter:brightness(1.14)}
+  78%{transform:translateY(-8px) scale(1.055) rotate(.25deg);filter:brightness(1.08)}
+  100%{transform:translateY(0) scale(1) rotate(0);filter:brightness(1)}
+}
+@keyframes bottle-aura-open{
+  0%{opacity:.08;transform:scale(.65)}
+  28%{opacity:.82;transform:scale(1.08)}
+  62%{opacity:.48;transform:scale(.98)}
+  100%{opacity:.12;transform:scale(1.18)}
+}
+@keyframes bottle-orbit-rite{to{transform:rotate(360deg)}}
+@keyframes bottle-liquid-vortex{
+  from{transform:translateX(-3px) rotate(-2deg) scaleY(.94)}
+  to{transform:translateX(3px) rotate(2deg) scaleY(1.05)}
+}
+@keyframes bottle-rune-inscribe{
+  0%{stroke-dashoffset:48;opacity:.15}
+  42%{opacity:1}
+  72%,100%{stroke-dashoffset:0;opacity:.82}
+}
+@keyframes bottle-dew-rise{
+  0%{opacity:.16;transform:translateY(8px) scale(.8)}
+  48%{opacity:.72;transform:translateY(-2px) scale(1.05)}
+  78%{opacity:.42;transform:translateY(-5px) scale(.98)}
+  100%{opacity:.22;transform:translateY(0) scale(1)}
+}
+@keyframes bottle-stars-rite{
+  0%{opacity:0;transform:rotate(-20deg) scale(.72)}
+  28%{opacity:.9}
+  72%{opacity:.72;transform:rotate(145deg) scale(1.08)}
+  100%{opacity:0;transform:rotate(235deg) scale(1.16)}
 }
 @keyframes bottle-moonfall{
   0%{opacity:0;transform:translateX(-50%) scaleY(0)}
-  20%{opacity:.9;transform:translateX(-50%) scaleY(1)}
-  74%{opacity:.62;transform:translateX(-50%) scaleY(1)}
-  100%{opacity:0;transform:translateX(-50%) scaleY(.12)}
+  16%{opacity:.18;transform:translateX(-50%) scaleY(.28)}
+  31%{opacity:.82;transform:translateX(-50%) scaleY(1)}
+  68%{opacity:.58;transform:translateX(-50%) scaleY(1)}
+  88%{opacity:.22;transform:translateX(-50%) scaleY(.72)}
+  100%{opacity:0;transform:translateX(-50%) scaleY(.08)}
+}
+@keyframes bottle-ritual-ring{
+  0%{opacity:0;transform:translate(-50%,-50%) scale(.34)}
+  22%{opacity:.75}
+  100%{opacity:0;transform:translate(-50%,-50%) scale(1.42)}
 }
 @keyframes bottle-veil{from{opacity:0}to{opacity:1}}
-@keyframes bottle-rune-scan{from{filter:drop-shadow(0 0 1px #ffe38d)}to{filter:drop-shadow(0 0 6px #fff1a5)}}
 @keyframes bottle-rune-warning{0%,100%{opacity:.38}50%{opacity:1}}
-@keyframes bottle-apply{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-7px) scale(1.11)}}
+@keyframes bottle-apply{
+  0%,100%{transform:translateY(0) scale(1);filter:brightness(1)}
+  38%{transform:translateY(-4px) scale(1.045);filter:brightness(1.12)}
+  62%{transform:translateY(-5px) scale(1.06);filter:brightness(1.16)}
+}
 @keyframes bottle-critical{0%,88%,100%{transform:rotate(0)}91%{transform:rotate(-2deg)}95%{transform:rotate(2deg)}}
 @keyframes bottle-stars{to{transform:rotate(360deg)}}
-@keyframes bottle-sprout{0%,100%{transform:rotate(-2deg) scale(1)}50%{transform:rotate(3deg) scale(1.08)}}
+@keyframes bottle-sprout{0%,100%{transform:rotate(-1deg) scale(1)}50%{transform:rotate(2deg) scale(1.04)}}
 @keyframes bottle-slip-open{from{opacity:0;transform:translateY(12px) scale(.94)}to{opacity:1;transform:none}}
 
 @media(max-width:720px){
-  .composer-actions{gap:4px}.green-bottle-stage{width:67px;grid-template-columns:53px 14px}
-  .composer .green-bottle-art{width:51px;height:76px;top:-8px}.green-bottle-name{font-size:9px}
+  .composer-actions{gap:4px}.green-bottle-stage{width:69px;grid-template-columns:54px 15px}
+  .composer .green-bottle-art{width:52px;height:77px;top:-9px}.green-bottle-name{font-size:8px}
   .green-bottle-slip{
     position:fixed;left:10px;right:10px;bottom:190px;width:auto;max-height:calc(100vh - 220px);
     overflow:auto;transform-origin:70% 100%
@@ -381,7 +518,9 @@ body.green-bottle-ritual .green-bottle-trigger{filter:drop-shadow(0 0 13px #a8ff
 @media(prefers-reduced-motion:reduce){
   .green-bottle-art,.green-bottle-trigger,.green-bottle-liquid-layer,.green-bottle-liquid-wave,
   .green-bottle-core,.green-bottle-bubbles circle,.green-bottle-stars,.green-bottle-sprout,
-  .green-bottle-moonbeam,.green-bottle-slip{animation:none!important;transition:none!important}
+  .green-bottle-aura-disc,.green-bottle-orbit,.green-bottle-dew,.green-bottle-ground-shadow,
+  .green-bottle-rune-trace,.green-bottle-ritual-ring,.green-bottle-moonbeam,
+  .green-bottle-slip{animation:none!important;transition:none!important}
   body.green-bottle-ritual::before{animation:none;background:#123c3018}
   .green-bottle-stage[data-state="diagnosing"] .green-bottle-art,
   .green-bottle-stage[data-state="applying"] .green-bottle-art{filter:drop-shadow(0 0 6px #79c890)}

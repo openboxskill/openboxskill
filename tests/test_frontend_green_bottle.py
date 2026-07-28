@@ -16,6 +16,10 @@ def test_green_bottle_markup_is_accessible_and_lives_beside_composer():
     assert 'data-bottle-effect="memory"' in html
     assert 'id="green-bottle-slip"' in html
     assert 'aria-live="polite"' in html
+    assert 'class="green-bottle-aura"' in html
+    assert "green-bottle-ritual-ring-a" in html
+    assert "green-bottle-rune-trace" in html
+    assert 'id="green-bottle-gold"' in html
     assert html.index('id="green-bottle-stage"') < html.index('id="submit-button"')
 
 
@@ -33,8 +37,11 @@ def test_green_bottle_visual_system_covers_states_and_accessibility():
     ):
         assert f'[data-state="{state}"]' in styles
     assert "@keyframes bottle-awaken" in styles
-    assert "@keyframes bottle-liquid" in styles
+    assert "@keyframes bottle-idle-float" in styles
+    assert "@keyframes bottle-liquid-front" in styles
     assert "@keyframes bottle-moonfall" in styles
+    assert "@keyframes bottle-rune-inscribe" in styles
+    assert "@keyframes bottle-ritual-ring" in styles
     assert "prefers-reduced-motion:reduce" in styles.replace(" ", "")
     assert ".green-bottle-slip" in styles
     assert ".green-bottle-effect-menu" in styles

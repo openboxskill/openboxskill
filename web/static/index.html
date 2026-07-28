@@ -88,10 +88,113 @@
                 accept="image/*,video/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json,.yaml,.yml">
               <span>图片 · PDF · Office · 视频</span>
             </div>
-            <button id="submit-button" type="submit" aria-label="执行任务">
-              <span>执行</span>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
-            </button>
+            <div class="composer-actions">
+              <div id="green-bottle-stage" class="green-bottle-stage" data-state="healthy">
+                <span class="green-bottle-ground-shadow" aria-hidden="true"></span>
+                <button id="green-bottle-trigger" class="green-bottle-trigger" type="button"
+                  aria-label="小绿瓶" aria-haspopup="dialog" aria-expanded="false">
+                  <span class="green-bottle-moonbeam" aria-hidden="true"></span>
+                  <svg class="green-bottle-art" viewBox="0 0 78 112" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="green-bottle-glass" x1="0" x2="1" y1="0" y2="1">
+                        <stop offset="0" stop-color="#effff9" stop-opacity=".92"/>
+                        <stop offset=".28" stop-color="#75d8ad" stop-opacity=".68"/>
+                        <stop offset=".66" stop-color="#177457" stop-opacity=".82"/>
+                        <stop offset="1" stop-color="#063d2d" stop-opacity=".94"/>
+                      </linearGradient>
+                      <linearGradient id="green-bottle-liquid" x1="0" x2="0" y1="0" y2="1">
+                        <stop offset="0" stop-color="#d9ff7a"/>
+                        <stop offset=".42" stop-color="#50dc79"/>
+                        <stop offset="1" stop-color="#087f54"/>
+                      </linearGradient>
+                      <radialGradient id="green-bottle-core">
+                        <stop offset="0" stop-color="#f4ffd0" stop-opacity=".95"/>
+                        <stop offset=".35" stop-color="#a7ff72" stop-opacity=".72"/>
+                        <stop offset="1" stop-color="#3ce48d" stop-opacity="0"/>
+                      </radialGradient>
+                      <filter id="green-bottle-glow" x="-80%" y="-80%" width="260%" height="260%">
+                        <feGaussianBlur stdDeviation="3.6" result="blur"/>
+                        <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                      </filter>
+                      <clipPath id="green-bottle-clip">
+                        <path d="M27 35V22h-3V9h30v13h-3v13c0 5 13 13 13 27v24c0 12-10 19-25 19S14 98 14 86V62c0-14 13-22 13-27Z"/>
+                      </clipPath>
+                    </defs>
+                    <g class="green-bottle-stars" filter="url(#green-bottle-glow)">
+                      <circle cx="9" cy="49" r="1.2"/><circle cx="68" cy="34" r=".9"/>
+                      <circle cx="70" cy="71" r="1.3"/><circle cx="11" cy="82" r=".8"/>
+                    </g>
+                    <g class="green-bottle-liquid-layer" clip-path="url(#green-bottle-clip)">
+                      <rect class="green-bottle-liquid-fill" x="8" y="47" width="62" height="62"
+                        fill="url(#green-bottle-liquid)"/>
+                      <path class="green-bottle-liquid-wave"
+                        d="M7 49C17 43 25 55 36 49s21-6 35 0v12H7Z" fill="#caff87" opacity=".72"/>
+                      <circle class="green-bottle-core" cx="39" cy="75" r="25"
+                        fill="url(#green-bottle-core)"/>
+                      <g class="green-bottle-bubbles" fill="#e8ffd3">
+                        <circle cx="28" cy="78" r="1.4"/><circle cx="48" cy="68" r="1"/>
+                        <circle cx="40" cy="91" r=".8"/>
+                      </g>
+                    </g>
+                    <path class="green-bottle-body"
+                      d="M27 35V22h-3V9h30v13h-3v13c0 5 13 13 13 27v24c0 12-10 19-25 19S14 98 14 86V62c0-14 13-22 13-27Z"
+                      fill="url(#green-bottle-glass)"/>
+                    <path class="green-bottle-shine"
+                      d="M29 39c-6 6-9 14-9 25v20c0 8 4 13 10 15" fill="none"/>
+                    <path class="green-bottle-rim" d="M23 9h32v7H23zM27 22h24" fill="none"/>
+                    <g class="green-bottle-runes" fill="none">
+                      <path d="M39 47v38M30 58l9-7 9 7M30 75l9 7 9-7"/>
+                      <circle cx="39" cy="66" r="14"/>
+                    </g>
+                    <g class="green-bottle-sprout" fill="none">
+                      <path d="M39 8c0-7 5-10 10-11-1 6-4 10-10 11Z"/>
+                      <path d="M39 8c0-6-5-9-10-9 1 5 4 8 10 9Z"/>
+                    </g>
+                  </svg>
+                  <span class="green-bottle-name">小绿瓶</span>
+                </button>
+                <button id="green-bottle-menu-toggle" class="green-bottle-menu-toggle" type="button"
+                  aria-label="选择小绿瓶药效" aria-haspopup="menu" aria-expanded="false">⌄</button>
+
+                <div id="green-bottle-menu" class="green-bottle-effect-menu" role="menu" hidden>
+                  <header>
+                    <span>掌中法宝</span>
+                    <button id="green-bottle-sound-toggle" type="button" aria-pressed="true">音效 · 开</button>
+                  </header>
+                  <button type="button" role="menuitem" data-bottle-effect="heal">
+                    <i>回</i><span><strong>回春</strong><small>探查并安全恢复</small></span>
+                  </button>
+                  <button type="button" role="menuitem" data-bottle-effect="boost">
+                    <i>聚</i><span><strong>聚灵</strong><small>临时提升 Qwen 推理</small></span>
+                  </button>
+                  <button type="button" role="menuitem" data-bottle-effect="memory">
+                    <i>炼</i><span><strong>炼忆</strong><small>提炼当前会话心得</small></span>
+                  </button>
+                </div>
+
+                <section id="green-bottle-slip" class="green-bottle-slip" role="status"
+                  aria-live="polite" aria-label="小绿瓶药效玉简" hidden>
+                  <header>
+                    <div><span class="green-bottle-seal">令</span><span><small>MOON-DEW RECORD</small>
+                      <strong id="green-bottle-slip-title">药效玉简</strong></span></div>
+                    <button id="green-bottle-slip-close" type="button" aria-label="收起药效玉简">×</button>
+                  </header>
+                  <p id="green-bottle-slip-summary">月华正在凝聚。</p>
+                  <div id="green-bottle-slip-checks" class="green-bottle-slip-checks"></div>
+                  <div id="green-bottle-memory-preview" class="green-bottle-memory-preview" hidden>
+                    <small>炼忆预览</small>
+                    <strong id="green-bottle-memory-title"></strong>
+                    <p id="green-bottle-memory-content"></p>
+                  </div>
+                  <footer id="green-bottle-slip-actions"></footer>
+                </section>
+                <span id="green-bottle-announcer" class="sr-only" aria-live="polite"></span>
+              </div>
+              <button id="submit-button" type="submit" aria-label="执行任务">
+                <span>执行</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+              </button>
+            </div>
           </div>
         </form>
         <div id="drop-zone" class="drop-zone" aria-hidden="true">

@@ -14,6 +14,9 @@ const elements = {
   projectPanel: $("#project-panel"), projectBackdrop: $("#project-backdrop"),
   projectList: $("#project-list"), projectTree: $("#project-tree"),
   projectBrowser: $("#project-browser"), projectSearch: $("#project-search"),
+  greenBottleStage: $("#green-bottle-stage"), greenBottleTrigger: $("#green-bottle-trigger"),
+  greenBottleMenuToggle: $("#green-bottle-menu-toggle"), greenBottleMenu: $("#green-bottle-menu"),
+  greenBottleSlip: $("#green-bottle-slip"), greenBottleAnnouncer: $("#green-bottle-announcer"),
 };
 let historyItems = [];
 let conversationMessages = [];
@@ -27,6 +30,14 @@ let projectContext = JSON.parse(localStorage.getItem("bigbox-project-context") |
 let draftProjectContext = {...projectContext, selected_files: [...(projectContext.selected_files || [])]};
 const REMOTE_THREAD_ID = "remote-mobile";
 let renderedSessionUpdatedAt = null;
+const GREEN_BOTTLE_RITUAL_MS = 2500;
+let greenBottleDiagnosis = null;
+let greenBottleBusy = false;
+let greenBottleLongPressTimer = null;
+let suppressNextBottleClick = false;
+let finishGreenBottleAnimation = null;
+let greenBottleAudioContext = null;
+let greenBottleSoundEnabled = localStorage.getItem("green-bottle-sound-enabled") !== "false";
 
 const launchToken = new URLSearchParams(window.location.search).get("token");
 if (launchToken) {
@@ -45,6 +56,290 @@ async function apiFetch(input, init = {}) {
     elements.runState.textContent = "会话凭证失效，请重启桌面应用";
   }
   return response;
+}
+
+function setGreenBottleState(state, announcement = "") {
+  elements.greenBottleStage.dataset.state = state;
+  if (announcement) elements.greenBottleAnnouncer.textContent = announcement;
+}
+
+function currentGreenBottleThreadId() {
+  return sessionStorage.getItem("bigbox-thread-id") || "desktop";
+}
+
+function setGreenBottleMenu(open) {
+  elements.greenBottleMenu.hidden = !open;
+  elements.greenBottleMenuToggle.setAttribute("aria-expanded", String(open));
+  if (open) {
+    elements.greenBottleSlip.hidden = true;
+    elements.greenBottleTrigger.setAttribute("aria-expanded", "true");
+    elements.greenBottleMenu.querySelector("[data-bottle-effect]")?.focus();
+  } else if (elements.greenBottleSlip.hidden) {
+    elements.greenBottleTrigger.setAttribute("aria-expanded", "false");
+  }
+}
+
+function closeGreenBottleSlip() {
+  elements.greenBottleSlip.hidden = true;
+  elements.greenBottleTrigger.setAttribute("aria-expanded", "false");
+  $("#green-bottle-memory-preview").hidden = true;
+}
+
+function updateGreenBottleSoundControl() {
+  const button = $("#green-bottle-sound-toggle");
+  button.textContent = greenBottleSoundEnabled ? "音效 · 开" : "音效 · 关";
+  button.setAttribute("aria-pressed", String(greenBottleSoundEnabled));
+}
+
+function playGreenBottleSound(kind) {
+  if (!greenBottleSoundEnabled) return;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+  try {
+    greenBottleAudioContext ||= new AudioContextClass();
+    if (greenBottleAudioContext.state === "suspended") greenBottleAudioContext.resume();
+    const now = greenBottleAudioContext.currentTime;
+    const patterns = {
+      jade: [[784, 0, .26, "sine"], [1174, .08, .34, "triangle"]],
+      liquid: [[246, 0, .36, "sine"], [329, .12, .42, "sine"]],
+      seal: [[659, 0, .2, "triangle"], [988, .07, .28, "sine"]],
+      warning: [[196, 0, .25, "sine"], [174, .12, .32, "triangle"]],
+    };
+    (patterns[kind] || patterns.jade).forEach(([frequency, delay, duration, type]) => {
+      const oscillator = greenBottleAudioContext.createOscillator();
+      const gain = greenBottleAudioContext.createGain();
+      oscillator.type = type;
+      oscillator.frequency.setValueAtTime(frequency, now + delay);
+      if (kind === "liquid") {
+        oscillator.frequency.exponentialRampToValueAtTime(
+          frequency * 1.22,
+          now + delay + duration,
+        );
+      }
+      gain.gain.setValueAtTime(.0001, now + delay);
+      gain.gain.exponentialRampToValueAtTime(.025, now + delay + .035);
+      gain.gain.exponentialRampToValueAtTime(.0001, now + delay + duration);
+      oscillator.connect(gain).connect(greenBottleAudioContext.destination);
+      oscillator.start(now + delay);
+      oscillator.stop(now + delay + duration + .02);
+    });
+  } catch {
+    // Audio is ornamental. Browser audio restrictions must never block diagnostics.
+  }
+}
+
+function waitForGreenBottleRitual(duration = GREEN_BOTTLE_RITUAL_MS) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    duration = Math.min(duration, 240);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const complete = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      finishGreenBottleAnimation = null;
+      resolve();
+    };
+    const timer = window.setTimeout(complete, duration);
+    finishGreenBottleAnimation = complete;
+  });
+}
+
+async function diagnoseGreenBottle() {
+  const response = await apiFetch("/api/green-bottle/diagnose", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({thread_id: currentGreenBottleThreadId()}),
+  });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.detail || "小绿瓶探查失败");
+  return payload;
+}
+
+async function applyGreenBottleEffect(effect, diagnosis, confirmed) {
+  setGreenBottleState("applying", `${diagnosis.effects[effect].label}正在施效`);
+  playGreenBottleSound("liquid");
+  const response = await apiFetch("/api/green-bottle/apply", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({
+      diagnosis_id: diagnosis.diagnosis_id,
+      effect,
+      confirmed,
+    }),
+  });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.detail || "药效施展失败");
+  playGreenBottleSound("seal");
+  return payload;
+}
+
+const greenBottleCheckLabels = {
+  provider: "灵脉",
+  memory: "忆海",
+  tasks: "任务",
+  disk: "洞府",
+};
+
+function renderGreenBottleChecks(diagnosis) {
+  const container = $("#green-bottle-slip-checks");
+  container.innerHTML = "";
+  Object.entries(diagnosis.checks || {}).forEach(([name, item]) => {
+    const card = document.createElement("div");
+    card.className = "green-bottle-check";
+    const label = document.createElement("span");
+    label.textContent = greenBottleCheckLabels[name] || name;
+    const value = document.createElement("strong");
+    value.textContent = item.message || item.status || "已探查";
+    card.append(label, value);
+    container.append(card);
+  });
+}
+
+function greenBottleActionButton(label, effect, diagnosis) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "primary";
+  button.textContent = label;
+  button.addEventListener("click", () => confirmGreenBottleEffect(effect, diagnosis));
+  return button;
+}
+
+function renderGreenBottleSlip(diagnosis, action = null, preferredEffect = null) {
+  greenBottleDiagnosis = diagnosis;
+  const actionResult = action?.result || {};
+  const preferredCandidate = preferredEffect ? diagnosis.effects?.[preferredEffect] : null;
+  $("#green-bottle-slip-title").textContent = action ? "药效已成" : "药效玉简";
+  $("#green-bottle-slip-summary").textContent =
+    actionResult.summary
+    || (preferredCandidate && !preferredCandidate.enabled ? preferredCandidate.summary : "")
+    || diagnosis.message
+    || "月华已凝，诸脉正常。";
+  renderGreenBottleChecks(diagnosis);
+
+  const previewBox = $("#green-bottle-memory-preview");
+  const memoryPreview = diagnosis.effects?.memory?.preview;
+  const showPreview = Boolean(memoryPreview)
+    && (!preferredEffect || preferredEffect === "memory" || !action);
+  previewBox.hidden = !showPreview;
+  if (showPreview) {
+    $("#green-bottle-memory-title").textContent = memoryPreview.title;
+    $("#green-bottle-memory-content").textContent = memoryPreview.content;
+  }
+
+  const actions = $("#green-bottle-slip-actions");
+  actions.innerHTML = "";
+  const appliedEffect = action?.effect;
+  const candidates = preferredEffect
+    ? [preferredEffect]
+    : ["boost", "memory"];
+  candidates.forEach((effect) => {
+    const candidate = diagnosis.effects?.[effect];
+    if (!candidate?.enabled || effect === appliedEffect) return;
+    if (!candidate.requires_confirmation) return;
+    const label = effect === "boost"
+      ? `确认聚灵 · ${Math.round(candidate.duration_seconds / 60)} 分钟`
+      : "确认炼入知识库";
+    actions.append(greenBottleActionButton(label, effect, diagnosis));
+  });
+  if (preferredEffect && !diagnosis.effects?.[preferredEffect]?.enabled) {
+    const unavailable = document.createElement("button");
+    unavailable.type = "button";
+    unavailable.disabled = true;
+    unavailable.textContent = diagnosis.effects?.[preferredEffect]?.summary || "本次药效不可用";
+    actions.append(unavailable);
+  }
+  const again = document.createElement("button");
+  again.type = "button";
+  again.textContent = action ? "再次凝露" : "收起玉简";
+  again.addEventListener("click", () => {
+    if (action) runGreenBottle();
+    else closeGreenBottleSlip();
+  });
+  actions.prepend(again);
+
+  elements.greenBottleSlip.hidden = false;
+  elements.greenBottleTrigger.setAttribute("aria-expanded", "true");
+}
+
+function renderGreenBottleError(message) {
+  $("#green-bottle-slip-title").textContent = "灵机受阻";
+  $("#green-bottle-slip-summary").textContent = message;
+  $("#green-bottle-slip-checks").innerHTML = "";
+  $("#green-bottle-memory-preview").hidden = true;
+  const actions = $("#green-bottle-slip-actions");
+  actions.innerHTML = "";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "primary";
+  retry.textContent = "重新凝露";
+  retry.addEventListener("click", () => runGreenBottle());
+  actions.append(retry);
+  elements.greenBottleSlip.hidden = false;
+  elements.greenBottleTrigger.setAttribute("aria-expanded", "true");
+}
+
+async function confirmGreenBottleEffect(effect, diagnosis = greenBottleDiagnosis) {
+  if (greenBottleBusy || !diagnosis) return;
+  greenBottleBusy = true;
+  $("#green-bottle-slip-actions").querySelectorAll("button").forEach((button) => {
+    button.disabled = true;
+  });
+  try {
+    const candidate = diagnosis.effects?.[effect];
+    if (!candidate?.requires_confirmation) throw new Error("该药效不需要确认");
+    const action = await applyGreenBottleEffect(effect, diagnosis, true);
+    setGreenBottleState(
+      effect === "boost" ? "boosted" : "healthy",
+      action.result?.summary || "药效已成",
+    );
+    renderGreenBottleSlip(diagnosis, action, effect);
+  } catch (error) {
+    setGreenBottleState("critical", "药效未能施展，本次未改动其他数据");
+    playGreenBottleSound("warning");
+    renderGreenBottleError(`${error.message}。本次未改动其他数据。`);
+  } finally {
+    greenBottleBusy = false;
+  }
+}
+
+async function runGreenBottle(preferredEffect = null) {
+  if (greenBottleBusy) return;
+  greenBottleBusy = true;
+  setGreenBottleMenu(false);
+  closeGreenBottleSlip();
+  playGreenBottleSound("jade");
+  document.body.classList.add("green-bottle-ritual");
+  setGreenBottleState("diagnosing", "小绿瓶正在凝露探查");
+  try {
+    const [diagnosis] = await Promise.all([
+      diagnoseGreenBottle(),
+      waitForGreenBottleRitual(GREEN_BOTTLE_RITUAL_MS),
+    ]);
+    greenBottleDiagnosis = diagnosis;
+    document.body.classList.remove("green-bottle-ritual");
+    setGreenBottleState(diagnosis.visual_state, diagnosis.message);
+
+    const effect = preferredEffect || (diagnosis.effects.heal.enabled ? "heal" : null);
+    if (effect === "heal" && diagnosis.effects.heal.enabled) {
+      const action = await applyGreenBottleEffect("heal", diagnosis, false);
+      const refreshed = await diagnoseGreenBottle();
+      greenBottleDiagnosis = refreshed;
+      setGreenBottleState(refreshed.visual_state, action.result?.summary || refreshed.message);
+      renderGreenBottleSlip(refreshed, action, "heal");
+    } else {
+      renderGreenBottleSlip(diagnosis, null, preferredEffect);
+    }
+  } catch (error) {
+    document.body.classList.remove("green-bottle-ritual");
+    setGreenBottleState("critical", "探查失败，本次未改动任何数据");
+    playGreenBottleSound("warning");
+    renderGreenBottleError(`${error.message}。本次未改动任何数据。`);
+  } finally {
+    greenBottleBusy = false;
+    finishGreenBottleAnimation = null;
+  }
 }
 
 const timestamp = () => new Intl.DateTimeFormat("zh-CN", {
@@ -498,9 +793,20 @@ async function loadStatus() {
     $("#provider").textContent = status.provider;
     $("#memory").textContent = status.memory;
     $("#version").textContent = status.version;
+    if (!greenBottleBusy && !greenBottleDiagnosis) {
+      const memoryStatus = status.memory_details?.status;
+      setGreenBottleState(
+        memoryStatus === "unavailable"
+          ? "critical"
+          : memoryStatus === "degraded"
+          ? "attention"
+          : "healthy",
+      );
+    }
   } catch {
     $("#provider").textContent = "离线";
     elements.runState.textContent = "状态异常";
+    if (!greenBottleBusy) setGreenBottleState("critical");
   }
 }
 
@@ -1424,6 +1730,62 @@ async function saveIntegrationConfig(event) {
   }
 }
 
+elements.greenBottleTrigger.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || greenBottleBusy) return;
+  window.clearTimeout(greenBottleLongPressTimer);
+  greenBottleLongPressTimer = window.setTimeout(() => {
+    suppressNextBottleClick = true;
+    playGreenBottleSound("jade");
+    setGreenBottleMenu(true);
+  }, 520);
+});
+["pointerup", "pointercancel", "pointerleave"].forEach((eventName) => {
+  elements.greenBottleTrigger.addEventListener(eventName, () => {
+    window.clearTimeout(greenBottleLongPressTimer);
+    greenBottleLongPressTimer = null;
+  });
+});
+elements.greenBottleTrigger.addEventListener("click", () => {
+  if (suppressNextBottleClick) {
+    suppressNextBottleClick = false;
+    return;
+  }
+  runGreenBottle();
+});
+elements.greenBottleMenuToggle.addEventListener("click", (event) => {
+  event.stopPropagation();
+  playGreenBottleSound("jade");
+  setGreenBottleMenu(elements.greenBottleMenu.hidden);
+});
+elements.greenBottleMenu.querySelectorAll("[data-bottle-effect]").forEach((button) => {
+  button.addEventListener("click", () => {
+    setGreenBottleMenu(false);
+    runGreenBottle(button.dataset.bottleEffect);
+  });
+});
+$("#green-bottle-sound-toggle").addEventListener("click", (event) => {
+  event.stopPropagation();
+  greenBottleSoundEnabled = !greenBottleSoundEnabled;
+  localStorage.setItem("green-bottle-sound-enabled", String(greenBottleSoundEnabled));
+  updateGreenBottleSoundControl();
+  if (greenBottleSoundEnabled) playGreenBottleSound("jade");
+});
+$("#green-bottle-slip-close").addEventListener("click", closeGreenBottleSlip);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    if (finishGreenBottleAnimation) {
+      finishGreenBottleAnimation();
+      elements.greenBottleAnnouncer.textContent = "已跳过动画，探查仍在继续";
+    } else {
+      setGreenBottleMenu(false);
+      closeGreenBottleSlip();
+    }
+  }
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#green-bottle-stage")) setGreenBottleMenu(false);
+});
+
 elements.form.addEventListener("submit", (event) => {
   event.preventDefault();
   const message = elements.command.value.trim();
@@ -1526,6 +1888,7 @@ document.addEventListener("click", (event) => {
   if (prompt) { elements.command.value = prompt; elements.command.focus(); }
 });
 
+updateGreenBottleSoundControl();
 resetWorkflow();
 loadStatus();
 loadUsage();

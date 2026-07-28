@@ -9,6 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.error import HTTPError, URLError
+from urllib.request import Request as UrlRequest
+from urllib.request import urlopen
 from uuid import uuid4
 
 from config.settings import Settings
@@ -62,6 +65,8 @@ class GreenBottleService:
         diagnosis_ttl_seconds: float = 120.0,
         boost_duration_seconds: float = 30 * 60,
         max_diagnoses: int = 64,
+        provider_probe: Callable[[str, str, str, float], dict[str, Any]] | None = None,
+        provider_probe_timeout_seconds: float = 1.5,
     ) -> None:
         if diagnosis_ttl_seconds <= 0:
             raise ValueError("diagnosis_ttl_seconds must be positive")
@@ -69,11 +74,15 @@ class GreenBottleService:
             raise ValueError("boost_duration_seconds must be positive")
         if max_diagnoses <= 0:
             raise ValueError("max_diagnoses must be positive")
+        if provider_probe_timeout_seconds <= 0:
+            raise ValueError("provider_probe_timeout_seconds must be positive")
         self.settings = settings
         self.clock = clock
         self.diagnosis_ttl_seconds = diagnosis_ttl_seconds
         self.boost_duration_seconds = boost_duration_seconds
         self.max_diagnoses = max_diagnoses
+        self.provider_probe_timeout_seconds = provider_probe_timeout_seconds
+        self._provider_probe = provider_probe or self._probe_provider_endpoint
         self._lock = threading.RLock()
         self._diagnoses: dict[str, _Diagnosis] = {}
         self._boost_previous_effort: str | None = None
@@ -358,12 +367,34 @@ class GreenBottleService:
         active = self.settings.active_provider
         configured = self.settings.llm_provider
         if active != "local":
+            base_url = (
+                self.settings.qwen_base_url
+                if active == "qwen"
+                else "https://api.openai.com/v1"
+            )
+            api_key = (
+                self.settings.qwen_api_key
+                if active == "qwen"
+                else self.settings.openai_api_key
+            )
+            try:
+                probe = self._provider_probe(
+                    active,
+                    base_url,
+                    str(api_key or ""),
+                    self.provider_probe_timeout_seconds,
+                )
+            except Exception as exc:  # noqa: BLE001 - probe failures are diagnostic data
+                probe = {
+                    "status": "unavailable",
+                    "severity": "critical",
+                    "reachable": False,
+                    "message": f"{active} 端点探查失败：{type(exc).__name__}",
+                }
             return {
                 "provider": active,
                 "configured_provider": configured,
-                "status": "ready",
-                "severity": "ok",
-                "message": f"{active} 已配置，连接将在实际任务中验证",
+                **probe,
             }
         if configured == "local":
             return {
@@ -379,6 +410,86 @@ class GreenBottleService:
             "status": "fallback",
             "severity": "attention",
             "message": f"{configured} 未完成配置，当前已降级为本地模式",
+        }
+
+    def _probe_provider_endpoint(
+        self,
+        provider: str,
+        base_url: str,
+        api_key: str,
+        timeout_seconds: float,
+    ) -> dict[str, Any]:
+        """Make one bounded read-only request to the configured model endpoint."""
+        label = "Qwen" if provider == "qwen" else "OpenAI"
+        endpoint = f"{base_url.rstrip('/')}/models"
+        request = UrlRequest(
+            endpoint,
+            method="GET",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Accept": "application/json",
+                "User-Agent": "Bigbox-Green-Bottle/1.0",
+            },
+        )
+        started = time.monotonic()
+        try:
+            with urlopen(request, timeout=timeout_seconds) as response:
+                status_code = int(getattr(response, "status", 200))
+        except HTTPError as exc:
+            status_code = int(exc.code)
+        except (TimeoutError, URLError, OSError):
+            return {
+                "status": "unavailable",
+                "severity": "critical",
+                "reachable": False,
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "message": f"{label} 端点无法连接",
+            }
+
+        latency_ms = int((time.monotonic() - started) * 1000)
+        if status_code in {401, 403}:
+            return {
+                "status": "authentication_error",
+                "severity": "critical",
+                "reachable": True,
+                "http_status": status_code,
+                "latency_ms": latency_ms,
+                "message": f"{label} 已响应，但凭证被拒绝",
+            }
+        if status_code == 429:
+            return {
+                "status": "rate_limited",
+                "severity": "attention",
+                "reachable": True,
+                "http_status": status_code,
+                "latency_ms": latency_ms,
+                "message": f"{label} 已响应，但当前受到额度或频率限制",
+            }
+        if status_code >= 500:
+            return {
+                "status": "unavailable",
+                "severity": "critical",
+                "reachable": True,
+                "http_status": status_code,
+                "latency_ms": latency_ms,
+                "message": f"{label} 服务当前异常",
+            }
+        if status_code >= 400:
+            return {
+                "status": "reachable",
+                "severity": "attention",
+                "reachable": True,
+                "http_status": status_code,
+                "latency_ms": latency_ms,
+                "message": f"{label} 网络可达，但健康接口返回 {status_code}",
+            }
+        return {
+            "status": "ready",
+            "severity": "ok",
+            "reachable": True,
+            "http_status": status_code,
+            "latency_ms": latency_ms,
+            "message": f"{label} 端点连接正常",
         }
 
     @staticmethod

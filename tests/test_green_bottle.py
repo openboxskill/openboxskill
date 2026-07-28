@@ -144,7 +144,17 @@ def test_boost_requires_confirmation_and_expires(tmp_path):
         llm_provider="qwen",
         qwen_api_key="test-key",
     )
-    service = GreenBottleService(settings, clock=lambda: now[0], boost_duration_seconds=60)
+    service = GreenBottleService(
+        settings,
+        clock=lambda: now[0],
+        boost_duration_seconds=60,
+        provider_probe=lambda *_args: {
+            "status": "ready",
+            "severity": "ok",
+            "reachable": True,
+            "message": "Qwen 端点连接正常",
+        },
+    )
     diagnosis = service.diagnose(runtime, thread_id="thread-boost")
 
     with pytest.raises(GreenBottleConfirmationRequired):
@@ -170,6 +180,32 @@ def test_boost_requires_confirmation_and_expires(tmp_path):
     now[0] = 1_061.0
     assert service.expire_boost(active_runs=False) is True
     assert settings.qwen_reasoning_effort == "medium"
+    runtime.action_ledger.close()
+
+
+def test_diagnose_marks_unreachable_qwen_as_critical(tmp_path):
+    settings, runtime = make_runtime(
+        tmp_path,
+        llm_provider="qwen",
+        qwen_api_key="test-key",
+    )
+    service = GreenBottleService(
+        settings,
+        provider_probe=lambda *_args: {
+            "status": "unavailable",
+            "severity": "critical",
+            "reachable": False,
+            "message": "Qwen 端点无法连接",
+        },
+    )
+
+    result = service.diagnose(runtime, thread_id="thread-provider-down")
+
+    assert result["health_state"] == "critical"
+    assert result["visual_state"] == "critical"
+    assert result["checks"]["provider"]["reachable"] is False
+    assert result["effects"]["boost"]["enabled"] is False
+    assert "test-key" not in str(result)
     runtime.action_ledger.close()
 
 
@@ -240,7 +276,17 @@ def test_expired_diagnosis_cannot_mutate_runtime(tmp_path):
     runtime.action_ledger.close()
 
 
-def test_green_bottle_api_requires_confirmation_and_hides_keys(tmp_path):
+def test_green_bottle_api_requires_confirmation_and_hides_keys(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        GreenBottleService,
+        "_probe_provider_endpoint",
+        lambda self, *_args: {
+            "status": "ready",
+            "severity": "ok",
+            "reachable": True,
+            "message": "Qwen 端点连接正常",
+        },
+    )
     with make_client(
         tmp_path,
         llm_provider="qwen",

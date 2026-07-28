@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from attachments.store import AttachmentStore
 from capabilities.manager import CapabilityManager
 from config.settings import Settings, get_settings
+from core.green_bottle import GreenBottleService
 from core.projects import ProjectCatalog
 from web.auth import generate_session_token, valid_bearer_token, valid_index_token
 from web.dependencies import AppServices
@@ -19,6 +20,7 @@ from web.routes import (
     create_assets_router,
     create_chat_router,
     create_config_router,
+    create_green_bottle_router,
     create_mobile_router,
 )
 from web.runtime import RunRegistry, RuntimeContainer
@@ -43,6 +45,7 @@ def create_app(
         run_registry,
         capability_manager=capability_manager,
     )
+    green_bottle = GreenBottleService(settings)
     services = AppServices(
         settings=settings,
         env_path=Path(env_path),
@@ -53,6 +56,7 @@ def create_app(
             capability_manager.snapshot()["permissions"]["roots"], settings.resolved_agent_workspace
         ),
         run_registry=run_registry,
+        green_bottle=green_bottle,
     )
 
     @asynccontextmanager
@@ -78,6 +82,11 @@ def create_app(
 
     @app.middleware("http")
     async def require_local_session_token(request: Request, call_next):
+        if request.url.path.startswith("/api/"):
+            with run_registry.lock:
+                has_active_runs = bool(run_registry.runs)
+            if green_bottle.expire_boost(active_runs=has_active_runs):
+                await container.reset()
         if auth_token is None:
             return await call_next(request)
         path = request.url.path
@@ -102,6 +111,7 @@ def create_app(
 
     app.include_router(create_assets_router(services))
     app.include_router(create_config_router(services))
+    app.include_router(create_green_bottle_router(services))
     app.include_router(create_chat_router(services))
     app.include_router(create_mobile_router(services))
     return app

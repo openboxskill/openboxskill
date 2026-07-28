@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -123,3 +123,17 @@ class ApprovalDecisionRequest(BaseModel):
     """One explicit user decision for a pending tool approval."""
 
     approved: bool
+
+
+class GreenBottleDiagnoseRequest(BaseModel):
+    """Read-only diagnostic request from the desktop Little Green Bottle."""
+
+    thread_id: str = Field(default="desktop", min_length=1, max_length=128)
+
+
+class GreenBottleApplyRequest(BaseModel):
+    """One explicitly selected Little Green Bottle effect."""
+
+    diagnosis_id: str = Field(min_length=1, max_length=120)
+    effect: Literal["heal", "boost", "memory"]
+    confirmed: bool = False

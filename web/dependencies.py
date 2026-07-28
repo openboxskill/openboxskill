@@ -11,6 +11,7 @@ from ag_ui.core import RunAgentInput
 from attachments.store import AttachmentStore
 from capabilities.manager import CapabilityManager
 from config.settings import Settings
+from core.green_bottle import GreenBottleService
 from core.projects import ProjectCatalog
 from web.runtime import RunRegistry, RuntimeContainer
 
@@ -24,6 +25,7 @@ class AppServices:
     capability_manager: CapabilityManager
     project_catalog: ProjectCatalog
     run_registry: RunRegistry
+    green_bottle: GreenBottleService
 
 
 def _serialize_state(state: dict[str, Any]) -> dict[str, Any]:

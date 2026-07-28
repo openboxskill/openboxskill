@@ -144,6 +144,27 @@ def test_wechat_tool_bounds_output(tmp_path: Path):
     assert result.endswith("[内容过长，已截断]")
 
 
+def test_wechat_tool_removes_leaked_js_content_wrapper(tmp_path: Path):
+    manager, _script = _wechat_capabilities(tmp_path)
+    tool = build_skill_tools(
+        manager,
+        node_executable="node",
+        runner=lambda *args, **kwargs: _success(
+            'id="js_content" style="visibility: hidden; opacity: 0; ">\n\n'
+            "Article body"
+        ),
+    )[0]
+
+    result = tool.invoke(
+        {
+            "url": "https://mp.weixin.qq.com/s/example",
+            "output_format": "text",
+        }
+    )
+
+    assert result == "Article body"
+
+
 def test_wechat_tool_reports_safe_process_failure(tmp_path: Path):
     manager, _script = _wechat_capabilities(tmp_path)
     tool = build_skill_tools(

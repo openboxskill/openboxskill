@@ -4,8 +4,8 @@ from threading import Event
 
 import pytest
 
-from config.settings import Settings
 from capabilities.manager import CapabilityManager
+from config.settings import Settings
 from core import graph as graph_module
 from core.agent import BaseAgent
 from core.cancellation import AgentRunCancelled

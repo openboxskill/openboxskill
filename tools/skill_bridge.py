@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -70,7 +71,13 @@ def _validate_wechat_url(url: str) -> str:
 
 
 def _bounded_output(output: str) -> str:
-    normalized = output.strip()
+    normalized = re.sub(
+        r"""^\s*id=(["'])js_content\1[^>]*>\s*""",
+        "",
+        output,
+        count=1,
+        flags=re.IGNORECASE,
+    ).strip()
     if len(normalized) <= _MAX_OUTPUT_CHARS:
         return normalized
     return (

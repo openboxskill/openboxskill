@@ -816,12 +816,14 @@ def test_integration_config_rejects_insecure_cursor_url(tmp_path):
 def test_capability_api_manages_skills_and_mcp(tmp_path):
     server = Path(__file__).parent / "fixtures" / "mcp_stdio_server.py"
     with make_client(tmp_path) as client:
+        original_runtime = client.app.state.container.runtime
         snapshot = client.get("/api/capabilities")
         skill_id = snapshot.json()["skills"][0]["id"]
         toggled = client.put(
             f"/api/capabilities/skills/{skill_id}",
             json={"enabled": False},
         )
+        runtime_after_skill_toggle = client.app.state.container._runtime
         created = client.post(
             "/api/capabilities/mcp",
             json={
@@ -839,6 +841,8 @@ def test_capability_api_manages_skills_and_mcp(tmp_path):
 
     assert snapshot.status_code == 200
     assert toggled.json()["enabled"] is False
+    assert original_runtime is not None
+    assert runtime_after_skill_toggle is None
     assert created.status_code == 201
     assert created.json()["environment_keys"] == ["TOKEN"]
     assert "secret" not in created.text

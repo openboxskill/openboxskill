@@ -66,14 +66,20 @@ def create_assets_router(services: AppServices) -> APIRouter:
         return result
 
     @router.put("/api/capabilities/skills/{skill_id}")
-    def toggle_skill(
+    async def toggle_skill(
         skill_id: str,
         payload: SkillToggleRequest,
+        request: Request,
     ) -> dict[str, Any]:
         try:
-            return capability_manager.set_skill_enabled(skill_id, payload.enabled)
+            result = capability_manager.set_skill_enabled(
+                skill_id,
+                payload.enabled,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await request.app.state.container.reset()
+        return result
 
     @router.post("/api/capabilities/mcp", status_code=201)
     async def add_mcp(

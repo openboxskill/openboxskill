@@ -5,11 +5,67 @@ from threading import Event
 import pytest
 
 from config.settings import Settings
+from capabilities.manager import CapabilityManager
 from core import graph as graph_module
 from core.agent import BaseAgent
 from core.cancellation import AgentRunCancelled
 from core.graph import build_graph
 from core.observability import current_run_context
+from tools.registry import ToolRegistry
+from tools.risk import ToolRisk
+
+
+def test_user_skill_tools_are_shared_by_every_agent_and_thread(
+    monkeypatch,
+    tmp_path: Path,
+):
+    registry = ToolRegistry()
+
+    def fetch_wechat_article(url: str) -> str:
+        """Return a deterministic test article."""
+        return url
+
+    tool = registry.register_function(
+        fetch_wechat_article,
+        name="fetch_wechat_article",
+        description="Fetch a WeChat article",
+        risk=ToolRisk("read", "Read a WeChat article", "never"),
+    )
+    monkeypatch.setattr(
+        graph_module,
+        "build_skill_tools",
+        lambda _manager: [tool],
+    )
+    settings = Settings(
+        _env_file=None,
+        llm_provider="local",
+        bigbox_memory_dir=tmp_path / "data",
+    )
+    manager = CapabilityManager(
+        tmp_path / "capabilities.json",
+        skill_roots=[tmp_path / "skills"],
+        runtime_workspace=tmp_path,
+    )
+
+    runtime = build_graph(settings, capability_manager=manager)
+    try:
+        for agent_name in (
+            "manager_agent",
+            "knowledge_agent",
+            "creative_agent",
+            "work_agent",
+        ):
+            assert "fetch_wechat_article" in runtime.capabilities[agent_name]
+        assert (
+            runtime.context_engine.sessions.load("session-a")["thread_id"]
+            == "session-a"
+        )
+        assert (
+            runtime.context_engine.sessions.load("session-b")["thread_id"]
+            == "session-b"
+        )
+    finally:
+        runtime.shutdown()
 
 
 def test_graph_runs_manager_router_and_creative_agent(tmp_path: Path):

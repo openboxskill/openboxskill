@@ -18,6 +18,7 @@ from config.settings import Settings, get_settings
 from context.engine import ContextEngine
 from context.session_store import SessionStore
 from context.summarizer import SessionSummarizer
+from core.action_ledger import ActionLedger
 from core.agent import AgentProtocol, create_chat_model, extract_text_content
 from core.approval import ApprovalBroker
 from core.autonomy import build_execution_plan
@@ -58,6 +59,7 @@ from memory.memory import MemoryManager
 from memory.mempalace import build_memory_manager
 from tools.defaults import build_agent_tools, build_workspace_tools
 from tools.mcp_bridge import MCPBridge
+from tools.skill_bridge import build_skill_tools
 from usage.manager import UsageManager
 
 
@@ -118,6 +120,7 @@ class AgentGraph:
     usage: UsageManager
     approval_broker: ApprovalBroker
     checkpoints: CheckpointRuntime
+    action_ledger: ActionLedger
     checkpoint_retention_days: int
     checkpoint_keep_runs_per_thread: int
     tool_output_store: ToolOutputStore
@@ -169,6 +172,7 @@ class AgentGraph:
             else True
         )
         await self.checkpoints.shutdown()
+        self.action_ledger.close()
         return memory_closed and mcp_closed
 
     def shutdown(self) -> bool:
@@ -449,11 +453,13 @@ def build_graph(
         else None
     )
     mcp_tools = mcp_bridge.start() if mcp_bridge is not None else []
+    skill_tools = build_skill_tools(capability_manager)
     agent_tools = [
         *build_agent_tools(
             settings,
             tool_output_store=tool_output_store,
         ),
+        *skill_tools,
         *mcp_tools,
     ]
     workspace_tools = build_workspace_tools(
@@ -542,6 +548,13 @@ def build_graph(
         settings.bigbox_memory_dir / "checkpoints.sqlite",
         enabled=settings.checkpoint_enabled,
     )
+    action_ledger = ActionLedger(
+        settings.bigbox_memory_dir / "actions.sqlite",
+        enabled=settings.action_ledger_enabled,
+    )
+    action_ledger.reconcile_interrupted()
+    for agent in agents.values():
+        agent.action_ledger = action_ledger
 
     async def manager_node(state: AgentState) -> AgentState:
         run_context = current_run_context()
@@ -1040,6 +1053,7 @@ def build_graph(
             mode=settings.approval_mode,
         ),
         checkpoints=checkpoint_runtime,
+        action_ledger=action_ledger,
         checkpoint_retention_days=settings.checkpoint_retention_days,
         checkpoint_keep_runs_per_thread=settings.checkpoint_keep_runs_per_thread,
         tool_output_store=tool_output_store,

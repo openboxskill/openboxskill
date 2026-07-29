@@ -86,12 +86,16 @@ def start_server(
 
 def run_desktop() -> None:
     """Open Bigbox as a native window without exposing its internal port."""
+    logger.info("Desktop startup entered")
     _ensure_single_instance()
+    logger.info("Single-instance check passed")
 
     import webview
 
+    logger.info("PyWebView imported")
     host = "127.0.0.1"
     port = find_free_port(host)
+    logger.info("Selected local desktop port: %s", port)
     settings = get_settings()
     auth_token = (
         generate_session_token()
@@ -101,7 +105,9 @@ def run_desktop() -> None:
     if auth_token is None:
         logger.warning("Web authentication is disabled")
     application = create_app(settings, auth_token=auth_token)
+    logger.info("FastAPI application created")
     server, thread = start_server(host, port, application)
+    logger.info("Local desktop server started")
     connector_service = None
     try:
         from mobile.connector.service import start_remote_connector
@@ -111,9 +117,11 @@ def run_desktop() -> None:
             _connector_config_path(),
             api_token=auth_token,
         )
-    except Exception:  # noqa: BLE001 - remote access must not block local Bigbox
+    except Exception:
+        logger.warning("Remote connector startup failed", exc_info=True)
         connector_service = None
     try:
+        logger.info("Creating native desktop window")
         webview.create_window(
             "Bigbox AI Agent",
             (
@@ -126,7 +134,9 @@ def run_desktop() -> None:
             min_size=(960, 640),
             text_select=True,
         )
+        logger.info("Starting native desktop event loop")
         webview.start(private_mode=False)
+        logger.info("Native desktop event loop exited")
     finally:
         if connector_service is not None:
             connector_thread, connector_stop = connector_service

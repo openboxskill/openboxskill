@@ -33,11 +33,21 @@ def test_pyinstaller_artifact_is_versioned_and_bundles_version_source() -> None:
     assert "name=artifact_name" in spec
 
 
+def test_first_run_guide_matches_current_release() -> None:
+    guide = (ROOT / "release-assets" / "首次启动说明.txt").read_text(
+        encoding="utf-8"
+    )
+
+    assert f"Bigbox AI Agent v{build_release.APP_VERSION}" in guide
+    assert f"Bigbox-AI-Agent-{build_release.APP_VERSION}.exe" in guide
+    assert "desktop-startup.log" in guide
+
+
 def test_smoke_test_is_deterministic_and_offline(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    artifact = tmp_path / "Bigbox-AI-Agent-0.8.0"
+    artifact = tmp_path / f"Bigbox-AI-Agent-{build_release.APP_VERSION}"
     artifact.mkdir()
     (artifact / f"{artifact.name}.exe").write_bytes(b"binary")
     observed = {}
@@ -50,7 +60,7 @@ def test_smoke_test_is_deterministic_and_offline(
         report.write_text(
             json.dumps(
                 {
-                    "app_version": "0.8.0",
+                    "app_version": build_release.APP_VERSION,
                     "llm_provider": "local",
                     "active_provider": "local",
                     "memory_backend": "local",

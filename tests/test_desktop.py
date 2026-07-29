@@ -7,7 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from desktop import _ensure_single_instance, find_free_port, start_server
-from main import prepare_packaged_workspace
+from main import (
+    packaged_desktop_log_path,
+    prepare_packaged_workspace,
+    report_packaged_startup_failure,
+)
 
 
 def test_ensure_single_instance_exits_when_mutex_already_exists(monkeypatch):
@@ -67,3 +71,24 @@ def test_packaged_release_switches_to_authoritative_workspace(monkeypatch, tmp_p
         assert Path.cwd() == workspace
     finally:
         os.chdir(original_cwd)
+
+
+def test_packaged_desktop_log_uses_local_app_data(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    assert packaged_desktop_log_path() == (
+        tmp_path / "Bigbox-AI-Agent" / "logs" / "desktop-startup.log"
+    )
+
+
+def test_packaged_startup_failure_is_written_to_log(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+    error = RuntimeError("desktop boom")
+
+    path = report_packaged_startup_failure(error)
+
+    assert path is not None
+    content = path.read_text(encoding="utf-8")
+    assert "Packaged desktop startup failed" in content
+    assert "RuntimeError: desktop boom" in content

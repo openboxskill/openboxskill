@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import sys
+import traceback
+from datetime import datetime
 from pathlib import Path
 
 from config import get_settings
@@ -16,6 +18,7 @@ from web.auth import generate_session_token
 
 logger = logging.getLogger(__name__)
 _NULL_STREAMS: list[object] = []
+_PACKAGED_LOG_PATH: Path | None = None
 
 
 def ensure_windowed_streams() -> None:
@@ -26,6 +29,77 @@ def ensure_windowed_streams() -> None:
             stream = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
             _NULL_STREAMS.append(stream)
             setattr(sys, name, stream)
+
+
+def packaged_desktop_log_path() -> Path:
+    """Return a writable, user-visible log path for windowed releases."""
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    base = (
+        Path(local_app_data)
+        if local_app_data
+        else Path.home() / "AppData" / "Local"
+    )
+    return base / "Bigbox-AI-Agent" / "logs" / "desktop-startup.log"
+
+
+def configure_packaged_desktop_logging() -> Path:
+    """Persist startup diagnostics that a console-free build would hide."""
+    global _PACKAGED_LOG_PATH
+
+    path = packaged_desktop_log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    root_logger = logging.getLogger()
+    for handler in root_logger.handlers:
+        if getattr(handler, "_bigbox_desktop_log", False):
+            _PACKAGED_LOG_PATH = path
+            return path
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler._bigbox_desktop_log = True  # type: ignore[attr-defined]
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+    )
+    root_logger.addHandler(handler)
+    root_logger.setLevel(logging.INFO)
+    _PACKAGED_LOG_PATH = path
+    logger.info(
+        "Packaged desktop startup: executable=%s cwd=%s",
+        sys.executable,
+        Path.cwd(),
+    )
+    return path
+
+
+def report_packaged_startup_failure(exc: BaseException) -> Path | None:
+    """Record and display a fatal packaged-desktop startup error."""
+    path = _PACKAGED_LOG_PATH or packaged_desktop_log_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(
+                f"\n{datetime.now().astimezone().isoformat()} "
+                "| FATAL | Packaged desktop startup failed\n"
+            )
+            stream.writelines(
+                traceback.format_exception(type(exc), exc, exc.__traceback__)
+            )
+    except OSError:
+        path = None
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            detail = str(exc).strip() or type(exc).__name__
+            log_hint = f"\n\n诊断日志：{path}" if path is not None else ""
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                f"Bigbox 启动失败：{detail}{log_hint}",
+                "Bigbox AI Agent 启动失败",
+                0x10,
+            )
+        except Exception:
+            logger.debug("Unable to display startup failure dialog", exc_info=True)
+    return path
 
 
 def prepare_packaged_workspace() -> Path | None:
@@ -131,7 +205,9 @@ def main() -> None:
         args.once or args.web or args.desktop
     )
     if packaged_desktop:
+        configure_packaged_desktop_logging()
         prepare_packaged_workspace()
+        logger.info("Packaged workspace prepared: cwd=%s", Path.cwd())
     settings = get_settings()
     if args.runtime_smoke_report:
         args.runtime_smoke_report.parent.mkdir(parents=True, exist_ok=True)
@@ -249,4 +325,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        if getattr(sys, "frozen", False):
+            report_packaged_startup_failure(error)
+        raise

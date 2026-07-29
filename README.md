@@ -173,7 +173,7 @@ Bigbox-AI-Agent/
 需要 Python 3.11 或更高版本。
 
 ```powershell
-git clone <your-repository-url>
+git clone https://github.com/bigboxhavegift/Bigbox-AI-Agent.git
 cd Bigbox-AI-Agent
 python -m venv .venv
 .venv\Scripts\Activate.ps1

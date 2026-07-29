@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import desktop as desktop_module
 from desktop import _ensure_single_instance, find_free_port, start_server
 from main import (
     packaged_desktop_log_path,
@@ -53,6 +54,51 @@ def test_desktop_server_starts_on_dynamic_port():
     server.should_exit = True
     thread.join(timeout=5)
     assert not thread.is_alive()
+
+
+def test_desktop_server_allows_startup_longer_than_ten_seconds(monkeypatch):
+    server = SimpleNamespace(
+        started=False,
+        should_exit=False,
+        run=lambda: None,
+    )
+
+    class FakeThread:
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return True
+
+    thread = FakeThread()
+    clock = iter((0.0, 10.5))
+    monkeypatch.setattr(
+        desktop_module.uvicorn,
+        "Config",
+        lambda *_args, **_kwargs: object(),
+    )
+    monkeypatch.setattr(
+        desktop_module.uvicorn,
+        "Server",
+        lambda _config: server,
+    )
+    monkeypatch.setattr(
+        desktop_module.threading,
+        "Thread",
+        lambda **_kwargs: thread,
+    )
+    monkeypatch.setattr(desktop_module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(
+        desktop_module.time,
+        "sleep",
+        lambda _seconds: setattr(server, "started", True),
+    )
+
+    actual_server, actual_thread = start_server("127.0.0.1", 8765)
+
+    assert actual_server is server
+    assert actual_thread is thread
+    assert server.should_exit is False
 
 
 def test_packaged_release_switches_to_authoritative_workspace(monkeypatch, tmp_path):

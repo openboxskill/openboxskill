@@ -27,7 +27,7 @@ def test_project_and_runtime_versions_match(monkeypatch) -> None:
         lambda _package: project["project"]["version"],
     )
 
-    assert project["project"]["version"] == "0.8.1"
+    assert project["project"]["version"] == "0.8.2"
     assert version_module.get_app_version() == project["project"]["version"]
 
 
@@ -43,7 +43,7 @@ def test_version_falls_back_to_pyproject_when_metadata_is_missing(
 
     monkeypatch.setattr(version_module, "version", missing)
 
-    assert version_module.get_app_version() == "0.8.1"
+    assert version_module.get_app_version() == "0.8.2"
 
 
 def test_version_has_explicit_last_resort(monkeypatch) -> None:

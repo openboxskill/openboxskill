@@ -16,6 +16,8 @@ from web.app import app, create_app
 from web.auth import generate_session_token
 
 logger = logging.getLogger(__name__)
+SERVER_STARTUP_TIMEOUT_SECONDS = 30.0
+SERVER_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
 
 def _ensure_single_instance() -> None:
@@ -57,6 +59,8 @@ def start_server(
     host: str,
     port: int,
     application=None,
+    *,
+    startup_timeout_seconds: float = SERVER_STARTUP_TIMEOUT_SECONDS,
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Start the local FastAPI server in a background thread."""
     config = uvicorn.Config(
@@ -73,10 +77,11 @@ def start_server(
         daemon=True,
     )
     thread.start()
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + startup_timeout_seconds
     while not server.started and thread.is_alive():
         if time.monotonic() >= deadline:
             server.should_exit = True
+            thread.join(timeout=SERVER_SHUTDOWN_TIMEOUT_SECONDS)
             raise RuntimeError("Bigbox local server did not start in time")
         time.sleep(0.05)
     if not thread.is_alive():

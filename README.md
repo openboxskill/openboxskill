@@ -100,11 +100,27 @@ Bigbox-AI-Agent/
 │   └── settings.py
 ├── core/
 │   ├── agent.py
-│   ├── final_response.py
 │   ├── graph.py
-│   ├── outcomes.py
-│   ├── tool_output_store.py
-│   └── router.py
+│   ├── routing/
+│   │   ├── models.py
+│   │   ├── policy.py
+│   │   ├── adaptive.py
+│   │   ├── planner.py
+│   │   └── orchestrator.py
+│   ├── execution/
+│   │   ├── contracts.py
+│   │   ├── checkpoints.py
+│   │   ├── action_ledger.py
+│   │   ├── tool_output_store.py
+│   │   ├── outcomes.py
+│   │   ├── verifier.py
+│   │   └── final_response.py
+│   ├── safety/
+│   │   ├── approval.py
+│   │   ├── autonomy.py
+│   │   └── trust.py
+│   └── observability/
+│       └── runtime.py
 ├── context/
 │   ├── engine.py
 │   ├── session_store.py
@@ -143,6 +159,12 @@ Bigbox-AI-Agent/
 └── README.md
 ```
 
+`core/routing` 只负责分类、规划与子任务分解；`core/execution` 管执行契约、断点、证据、
+验证和最终回复；`core/safety` 管审批、信任、脱敏和有界自治策略；
+`core/observability` 保存不能进入 LangGraph state 的运行期事件与协作者。
+`core/router.py`、`core/approval.py` 等旧路径在 0.8.x 中仅作为兼容入口，新代码应从上述
+子包导入。
+
 首轮 `bigbox_agent` 原型已移至 `archive/bigbox_agent_v0/`，仅供历史参考，不参与测试、
 打包或当前 `main.py` 的 LangGraph 主流程。
 
@@ -155,7 +177,8 @@ git clone <your-repository-url>
 cd Bigbox-AI-Agent
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install .
+bigbox-agent --web
 ```
 
 开发与测试安装：
@@ -164,9 +187,8 @@ python -m pip install -r requirements.txt
 python -m pip install -e ".[dev]"
 ```
 
-`pip install -e` 只用于源码开发与 CI，不是正式运行时交付。Windows 正式交付边界是
-仓库源码启动或 `scripts/build_release.py` 生成并完成烟雾验证的 PyInstaller 目录产物；
-项目当前不承诺可独立安装的 wheel 运行时。
+Wheel 包含 Python 模块、CLI 入口和 Web 静态资源。Windows 桌面正式发布仍使用
+`scripts/build_release.py` 生成并完成烟雾验证的 PyInstaller 目录产物。
 
 启用 MemPalace 长期记忆（推荐安装到独立虚拟环境）：
 
@@ -600,6 +622,18 @@ python -m evals.knowledge_runner --output evals/reports/knowledge.json
 - Action Ledger 独立记录有副作用动作及恢复状态，不替代 Session、Checkpoint 或 Outbox。
 - Android 仍通过端到端加密 Relay 使用 Bigbox；Relay 仅保留密文并执行 TTL、配额和
   存储 readiness 检查。
+
+## 开源、隐私与贡献
+
+Bigbox AI Agent 使用 [MIT License](LICENSE) 开源。贡献流程见
+[CONTRIBUTING.md](CONTRIBUTING.md)，社区行为约定见
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)，安全漏洞请按
+[SECURITY.md](SECURITY.md) 私密报告。
+
+仓库不会包含本机 `.env`、Session、JSONL 审计记录、MemPalace inbox/outbox、运行日志、
+Checkpoint、Action Ledger、上传附件或构建产物。Fork、Issue 和 Pull Request 中也不要
+提交这些内容。将 Web Console 或 Relay 暴露到公网前，部署者必须替换示例凭据并自行配置
+TLS、访问控制、速率限制和备份策略。
 
 ## 参考
 

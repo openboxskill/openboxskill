@@ -302,7 +302,7 @@ v0.7 Curated Knowledge、MCP 与发布
 禁止测试：
 
 - 写入 `%APPDATA%` 真实配置；
-- 连接 `C:\Users\Administrator\.mempalace`；
+- 连接 `%USERPROFILE%\.mempalace`；
 - 调用真实 Qwen/OpenAI；
 - 启动用户已配置的 MCP server；
 - 修改真实 `.env`。

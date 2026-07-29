@@ -1,6 +1,7 @@
 import pytest
 
 from core.router import AgentRouter
+from core.routing import FollowUpPolicy, RouteDecision
 
 
 @pytest.mark.parametrize(
@@ -64,3 +65,30 @@ def test_explicit_follow_up_inherits_only_the_latest_prior_user_intent():
     assert decision.task_type == "writing"
     assert decision.agent_name == "creative_agent"
     assert decision.reason.startswith("跟进最近用户意图：")
+
+
+def test_english_follow_up_inherits_recent_intent():
+    decision = AgentRouter(
+        follow_up_policy=FollowUpPolicy(locales=("zh-CN", "en")),
+    ).route_with_context(
+        "continue",
+        [{"role": "user", "content": "帮我研究向量数据库"}],
+    )
+
+    assert decision.task_type == "research"
+    assert decision.agent_name == "knowledge_agent"
+
+
+def test_custom_follow_up_marker_is_configurable():
+    decision = AgentRouter(
+        follow_up_policy=FollowUpPolicy(
+            locales=(),
+            extra_markers=("照旧办理",),
+        ),
+    ).route_with_context(
+        "照旧办理",
+        [{"role": "user", "content": "写一份创业计划"}],
+    )
+
+    assert decision.task_type == "writing"
+    assert isinstance(decision, RouteDecision)

@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     mempalace_timeout_seconds: int = Field(default=120, ge=5, le=600)
     mempalace_shutdown_timeout_seconds: float = Field(default=5.0, ge=0.0, le=60.0)
     mempalace_wake_up_max_characters: int = Field(default=4_000, ge=0, le=20_000)
-    database_url: str = "postgresql://postgres:postgres@localhost:5432/bigbox_agent"
+    database_url: str = "postgresql://postgres:change-me@localhost:5432/bigbox_agent"
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str | None = None
     n8n_webhook_url: str | None = None

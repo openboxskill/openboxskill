@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from core.trust import redact_data
+from core.safety.trust import redact_data
 
 
 def _empty_totals() -> dict[str, int]:

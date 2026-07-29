@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from core.trust import redact_data
+from core.safety.trust import redact_data
 
 _SAFE_THREAD_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 

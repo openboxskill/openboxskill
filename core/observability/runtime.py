@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from threading import Lock
 from typing import Any
 
-from core.approval import ApprovalBroker
+from core.safety.approval import ApprovalBroker
 
 
 class RunEventEmitter:

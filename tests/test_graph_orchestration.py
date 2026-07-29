@@ -78,6 +78,13 @@ def test_independent_deliverables_run_sequentially_and_checkpoint_index(
         assert [item[1] for item in calls] == ["writing", "coding"]
         assert len(state["subtasks"]) == 2
         assert state["subtask_index"] == 2
+        assert state["active_subtask"]["agent"] == "work_agent"
+        assert not {
+            "active_request",
+            "active_task_type",
+            "active_agent",
+            "active_execution_plan",
+        }.intersection(state)
         assert state["final_result"]["status"] == "success"
         assert len(state["final_result"]["evidence"]) == 2
         assert item.checkpoint["channel_values"]["subtask_index"] == 2

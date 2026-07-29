@@ -12,8 +12,8 @@ from datetime import datetime
 from pathlib import Path
 
 from config import get_settings
-from core.approval import ApprovalBroker
 from core.graph import AgentGraph, build_graph
+from core.safety.approval import ApprovalBroker
 from web.auth import generate_session_token
 
 logger = logging.getLogger(__name__)

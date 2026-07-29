@@ -39,8 +39,33 @@ openai = ["openai>=1.40.0"]
 remote = ["qrcode[pil]>=8.0,<9.0"]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
+[project.scripts]
+bigbox-agent = "main:main"
+
+[tool.setuptools]
+include-package-data = true
+py-modules = ["desktop", "main"]
+
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["."]
+include = [
+    "agents*",
+    "attachments*",
+    "capabilities*",
+    "config*",
+    "context*",
+    "core*",
+    "evals*",
+    "memory*",
+    "mobile*",
+    "tools*",
+    "usage*",
+    "web*",
+]
+exclude = ["archive*", "tests*", "mobile.relay.tests*"]
+
+[tool.setuptools.package-data]
+web = ["static/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

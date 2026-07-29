@@ -18,18 +18,24 @@ from config.settings import Settings, get_settings
 from context.engine import ContextEngine
 from context.session_store import SessionStore
 from context.summarizer import SessionSummarizer
-from core.action_ledger import ActionLedger
 from core.agent import AgentProtocol, create_chat_model, extract_text_content
-from core.approval import ApprovalBroker
-from core.autonomy import build_execution_plan
-from core.cancellation import (
+from core.execution.action_ledger import ActionLedger
+from core.execution.cancellation import (
     AgentRunCancelled,
     bind_cancellation,
     raise_if_cancelled,
     reset_cancellation,
 )
-from core.checkpoints import CheckpointRuntime
-from core.final_response import FinalResponseComposer
+from core.execution.checkpoints import CheckpointRuntime
+from core.execution.final_response import FinalResponseComposer
+from core.execution.outcomes import (
+    ExecutionOutcome,
+    FinalResponseState,
+    execution_outcome_from_result,
+    verification_result,
+)
+from core.execution.tool_output_store import ToolOutputStore
+from core.execution.verifier import AdaptiveVerifier
 from core.observability import (
     RunContext,
     RunEventEmitter,
@@ -37,24 +43,18 @@ from core.observability import (
     current_run_context,
     reset_run_context,
 )
-from core.orchestrator import (
+from core.projects import ProjectCatalog
+from core.routing import AdaptiveRouter
+from core.routing.orchestrator import (
     SubtaskState,
     bounded_subtask_result,
     decompose_independent_subtasks,
     synthesize_subtask_results,
 )
-from core.outcomes import (
-    ExecutionOutcome,
-    FinalResponseState,
-    execution_outcome_from_result,
-    verification_result,
-)
-from core.planner import AdaptivePlanner
-from core.projects import ProjectCatalog
-from core.router import AdaptiveRouter
+from core.routing.planner import AdaptivePlanner
+from core.safety.approval import ApprovalBroker
+from core.safety.autonomy import build_execution_plan
 from core.structured import create_decision_model
-from core.tool_output_store import ToolOutputStore
-from core.verifier import AdaptiveVerifier
 from memory.memory import MemoryManager
 from memory.mempalace import build_memory_manager
 from tools.defaults import build_agent_tools, build_workspace_tools
@@ -74,6 +74,15 @@ def _safe_emit(
         callback(event)
     except Exception:  # noqa: BLE001 - progress observers must not stop execution
         return
+
+
+class ActiveSubtaskState(TypedDict):
+    """The currently executing subtask and its derived plan."""
+
+    request: str
+    task_type: str
+    agent: str
+    execution_plan: dict[str, Any]
 
 
 class AgentState(TypedDict, total=False):
@@ -102,10 +111,7 @@ class AgentState(TypedDict, total=False):
     project_context: dict[str, Any]
     subtasks: list[SubtaskState]
     subtask_index: int
-    active_request: str
-    active_task_type: str
-    active_agent: str
-    active_execution_plan: dict[str, Any]
+    active_subtask: ActiveSubtaskState
 
 
 @dataclass(slots=True)
@@ -660,10 +666,12 @@ def build_graph(
             )
             emitter.emit({"type": "node_finished", "node": "subtask_prepare"})
         return {
-            "active_request": subtask["request"],
-            "active_task_type": subtask["task_type"],
-            "active_agent": subtask["agent"],
-            "active_execution_plan": active_plan,
+            "active_subtask": {
+                "request": subtask["request"],
+                "task_type": subtask["task_type"],
+                "agent": subtask["agent"],
+                "execution_plan": active_plan,
+            },
             "iteration": 0,
             "verification": {},
             "final_result": {},
@@ -678,9 +686,10 @@ def build_graph(
         }
 
     async def run_specialist(state: AgentState) -> AgentState:
-        selected = state.get("active_agent") or state["selected_agent"]
-        request = state.get("active_request") or state["user_input"]
-        task_type = state.get("active_task_type") or state["task_type"]
+        active = state.get("active_subtask")
+        selected = active["agent"] if active else state["selected_agent"]
+        request = active["request"] if active else state["user_input"]
+        task_type = active["task_type"] if active else state["task_type"]
         bundle = context_engine.assemble(
             thread_id=state["thread_id"],
             query=request,
@@ -703,7 +712,7 @@ def build_graph(
             },
         )
         previous_verification = state.get("verification") or {}
-        plan = state.get("active_execution_plan") or state["execution_plan"]
+        plan = active["execution_plan"] if active else state["execution_plan"]
         directive = (
             f"执行计划：{'；'.join(plan['steps'])}。"
             "直接推进低风险、已授权操作，不要把可执行步骤推回给用户。"
@@ -784,8 +793,9 @@ def build_graph(
         emitter = run_context.event_emitter if run_context else None
         if emitter:
             emitter.emit({"type": "node_started", "node": "verifier"})
+        active = state.get("active_subtask")
         verification = await verifier.verify(
-            state.get("active_execution_plan") or state["execution_plan"],
+            active["execution_plan"] if active else state["execution_plan"],
             verification_result(state["execution_outcome"]),
             state["iteration"],
         )
@@ -1003,7 +1013,7 @@ def build_graph(
     )
     builder.add_conditional_edges(
         "subtask_prepare",
-        lambda state: state["active_agent"],
+        lambda state: state["active_subtask"]["agent"],
         {agent_name: agent_name for agent_name in agents},
     )
     for agent_name in agents:
@@ -1011,7 +1021,11 @@ def build_graph(
     builder.add_conditional_edges(
         "verifier",
         lambda state: (
-            (state.get("active_agent") or state["selected_agent"])
+            (
+                state["active_subtask"]["agent"]
+                if state.get("active_subtask")
+                else state["selected_agent"]
+            )
             if state["verification"].get("retry")
             else (
                 "subtask_advance"

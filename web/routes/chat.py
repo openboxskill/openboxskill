@@ -19,8 +19,8 @@ from ag_ui.encoder import EventEncoder
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from core.approval import ApprovalBroker
-from core.cancellation import AgentRunCancelled
+from core.execution.cancellation import AgentRunCancelled
+from core.safety.approval import ApprovalBroker
 from web.dependencies import AppServices, _latest_user_text, _plain_messages, _serialize_state
 from web.schemas import ApprovalDecisionRequest, ChatRequest
 from web.sse import SseEventBuffer, encode_graph_event

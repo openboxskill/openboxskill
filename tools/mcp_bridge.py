@@ -20,7 +20,7 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field, create_model
 
-from core.approval import redact_sensitive_text
+from core.safety.approval import redact_sensitive_text
 from tools.risk import ToolRisk, set_tool_risk
 
 MAX_TOOL_NAME = 64

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from core.trust import redact_data, redact_text
+from core.safety.trust import redact_data, redact_text
 from memory.knowledge_index import KnowledgeIndex, knowledge_doc_id
 
 logger = logging.getLogger(__name__)

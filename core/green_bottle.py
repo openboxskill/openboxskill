@@ -1,4 +1,10 @@
-"""Stateful diagnostics and tightly-scoped effects for the Little Green Bottle."""
+"""User-facing diagnostics and narrowly scoped recovery for the Little Green Bottle.
+
+The feature captures a bounded health snapshot, explains detected runtime
+problems, and can apply one explicitly selected repair effect (heal, boost, or
+memory). It is not a general orchestration layer and never performs an
+unrequested repair.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +22,7 @@ from uuid import uuid4
 
 from config.settings import Settings
 from core.graph import AgentGraph
-from core.trust import redact_text
+from core.safety.trust import redact_text
 
 GreenBottleEffect = Literal["heal", "boost", "memory"]
 

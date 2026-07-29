@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RELAY_ROOT = PROJECT_ROOT / "mobile" / "relay"
 PRIVATE_ROOT = PROJECT_ROOT / "mobile" / "private"
-SSH_SCRIPTS = Path(r"C:\Users\Administrator\Desktop\market-data-api\scripts")
 REMOTE_ROOT = "/home/ubuntu/bigbox-relay"
 
 
 def _connect():
-    sys.path.insert(0, str(SSH_SCRIPTS))
+    configured = os.getenv("BIGBOX_SSH_SCRIPTS", "").strip()
+    if not configured:
+        raise RuntimeError(
+            "Set BIGBOX_SSH_SCRIPTS to a directory containing vps_ssh.py "
+            "before using the operator deployment helper"
+        )
+    ssh_scripts = Path(configured).expanduser().resolve()
+    if not (ssh_scripts / "vps_ssh.py").is_file():
+        raise RuntimeError(f"vps_ssh.py was not found under {ssh_scripts}")
+    sys.path.insert(0, str(ssh_scripts))
     from vps_ssh import connect
 
     return connect(timeout=25)

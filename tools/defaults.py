@@ -6,7 +6,7 @@ from langchain_core.tools import BaseTool
 
 from capabilities.manager import CapabilityManager
 from config.settings import Settings
-from core.tool_output_store import ToolOutputStore
+from core.execution.tool_output_store import ToolOutputStore
 from tools.api_tool import ExternalAPITool
 from tools.codex_tool import CodexTool
 from tools.cursor_cloud_tool import CursorCloudTool

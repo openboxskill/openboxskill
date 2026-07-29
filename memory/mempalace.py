@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from core.trust import redact_data, redact_text
+from core.safety.trust import redact_data, redact_text
 from memory.memory import MemoryManager
 from memory.qdrant_knowledge import build_qdrant_knowledge_index
 

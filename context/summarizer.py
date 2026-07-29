@@ -14,7 +14,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from context.session_store import SessionStore
 from context.tokens import TiktokenCounter
 from core.agent import extract_text_content
-from core.approval import redact_sensitive_text
+from core.safety.approval import redact_sensitive_text
 from usage.manager import UsageManager
 
 

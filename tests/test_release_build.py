@@ -12,10 +12,10 @@ from scripts import build_release
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_legacy_prototype_is_not_a_formal_package_or_cli() -> None:
+def test_current_cli_is_packaged_without_reviving_legacy_prototype() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
-    assert "scripts" not in project["project"]
+    assert project["project"]["scripts"] == {"bigbox-agent": "main:main"}
     assert not list((ROOT / "src" / "bigbox_agent").glob("*.py"))
     assert (ROOT / "archive" / "bigbox_agent_v0" / "README.md").is_file()
     assert project["tool"]["pytest"]["ini_options"]["testpaths"] == [

@@ -106,7 +106,7 @@ v0.3 安全基线 ──> v0.4 智能核心 ──> v0.5 真流式/拆分 ──
 
 ```
 【项目约定 - 每次迭代必须遵守】
-项目根：C:\Users\Administrator\Documents\Bigbox-AI-Agent（Python 3.11+，Windows PowerShell 5.1 环境）。
+项目根：`<repo-root>`（Python 3.11+，Windows PowerShell 5.1 环境）。
 动手前必读：README.md、core/graph.py、core/agent.py、config/settings.py，以及本迭代涉及的全部文件。
 
 代码风格（严格模仿现有代码）：

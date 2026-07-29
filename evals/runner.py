@@ -11,8 +11,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from config.settings import Settings
-from core.autonomy import build_execution_plan
-from core.router import AdaptiveRouter, AgentRouter
+from core.routing import AdaptiveRouter, AgentRouter
+from core.safety.autonomy import build_execution_plan
 from core.structured import create_decision_model
 from evals.schema import (
     CaseResult,

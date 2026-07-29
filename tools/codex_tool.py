@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from time import monotonic
 
-from core.cancellation import AgentRunCancelled, cancellation_requested
+from core.execution.cancellation import AgentRunCancelled, cancellation_requested
 
 
 def _subprocess_window_kwargs() -> dict[str, int]:

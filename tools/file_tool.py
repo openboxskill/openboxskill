@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 from pathlib import Path
 
@@ -10,6 +11,25 @@ from pathlib import Path
 class FileTool:
     """Read and write text files beneath explicitly authorized roots."""
 
+    _GENERATED_DIRECTORIES = frozenset(
+        {
+            "__pycache__",
+            ".mypy_cache",
+            ".pytest_cache",
+            ".ruff_cache",
+            ".venv",
+            ".mempalace-venv",
+            ".gradle",
+            ".gradle-bootstrap",
+            ".kotlin",
+            "build",
+            "dist",
+            "htmlcov",
+            "node_modules",
+            "release",
+        }
+    )
+    _GENERATED_SUFFIXES = frozenset({".pyc", ".pyo"})
     _PROTECTED_FRAGMENTS = (
         "credential",
         "secret",
@@ -119,24 +139,49 @@ class FileTool:
             },
         }
 
-    def list_files(self, relative_path: str = ".", limit: int = 500) -> list[str]:
-        """List files recursively inside a workspace directory."""
+    @classmethod
+    def _is_generated_directory(cls, name: str) -> bool:
+        folded = name.casefold()
+        return (
+            folded in cls._GENERATED_DIRECTORIES
+            or folded.startswith(("build-", "dist-", "gradle-"))
+        )
+
+    def list_files(
+        self,
+        relative_path: str = ".",
+        limit: int = 500,
+        *,
+        include_generated: bool = False,
+    ) -> list[str]:
+        """List files recursively, pruning generated content unless requested."""
         root = self._resolve(relative_path)
         safe_limit = max(1, min(int(limit), 1000))
         files: list[str] = []
-        for path in root.rglob("*"):
-            if not path.is_file():
-                continue
-            try:
-                resolved = self._resolve(str(path))
-            except (PermissionError, ValueError):
-                continue
-            files.append(str(resolved))
-            if len(files) >= safe_limit:
-                files.append(
-                    f"[结果已限制为 {safe_limit} 项，请指定更小目录继续查询]"
-                )
-                break
+        for directory, names, filenames in os.walk(root, topdown=True):
+            relative_parts = Path(directory).relative_to(root).parts
+            names[:] = sorted(
+                name
+                for name in names
+                if not self._is_protected((*relative_parts, name))
+                and (include_generated or not self._is_generated_directory(name))
+            )
+            for filename in sorted(filenames):
+                if not include_generated and Path(filename).suffix.casefold() in (
+                    self._GENERATED_SUFFIXES
+                ):
+                    continue
+                path = Path(directory, filename)
+                try:
+                    resolved = self._resolve(str(path))
+                except (PermissionError, ValueError):
+                    continue
+                files.append(str(resolved))
+                if len(files) >= safe_limit:
+                    files.append(
+                        f"[结果已限制为 {safe_limit} 项，请指定更小目录继续查询]"
+                    )
+                    return files
         return files
 
     def delete_path(self, path: str, recursive: bool = False) -> dict[str, object]:

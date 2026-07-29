@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from core.router import TaskType
+from core.routing import TaskType
 
 
 class ContextMessage(BaseModel):

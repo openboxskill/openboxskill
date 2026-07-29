@@ -32,9 +32,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/bigboxhavegift/Bigbox-AI-Agent"
-Issues = "https://github.com/bigboxhavegift/Bigbox-AI-Agent/issues"
-Repository = "https://github.com/bigboxhavegift/Bigbox-AI-Agent.git"
+Homepage = "https://github.com/openboxskill/openboxskill"
+Issues = "https://github.com/openboxskill/openboxskill/issues"
+Repository = "https://github.com/openboxskill/openboxskill.git"
 
 [project.optional-dependencies]
 infrastructure = ["psycopg[binary]>=3.2,<4.0", "qdrant-client>=1.18,<2.0"]

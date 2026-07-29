@@ -1,4 +1,4 @@
-# Bigbox-AI-Agent v0.8
+# openboxskill
 
 Bigbox-AI-Agent 是一个面向个人使用的 AI 操作系统骨架。它以 AI 总管为入口，通过
 LangGraph 编排任务路由，调用知识库、工作执行或创意 Agent，并使用本地长期记忆记录
@@ -94,7 +94,7 @@ flowchart LR
 ## 项目结构
 
 ```text
-Bigbox-AI-Agent/
+openboxskill/
 ├── main.py
 ├── config/
 │   └── settings.py
@@ -173,8 +173,8 @@ Bigbox-AI-Agent/
 需要 Python 3.11 或更高版本。
 
 ```powershell
-git clone https://github.com/bigboxhavegift/Bigbox-AI-Agent.git
-cd Bigbox-AI-Agent
+git clone https://github.com/openboxskill/openboxskill.git
+cd openboxskill
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install .

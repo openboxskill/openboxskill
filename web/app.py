@@ -143,7 +143,7 @@ def create_app(
     app.include_router(routes.create_mobile_router(services))
     app.include_router(routes.create_org_policy_router(services))
     return app
-
 _global_settings = get_settings()
 _global_auth_token = generate_session_token() if _global_settings.web_auth_enabled else None
 app = create_app(_global_settings, auth_token=_global_auth_token)
+app.state.local_auth_token = _global_auth_token

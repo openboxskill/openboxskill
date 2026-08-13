@@ -11,12 +11,10 @@ from pathlib import Path
 
 import uvicorn
 
-from config.settings import get_settings
-from web.app import app, create_app
-from web.auth import generate_session_token
+from web.app import app
 
 logger = logging.getLogger(__name__)
-SERVER_STARTUP_TIMEOUT_SECONDS = 30.0
+SERVER_STARTUP_TIMEOUT_SECONDS = 90.0
 SERVER_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
 
@@ -82,8 +80,15 @@ def start_server(
         access_log=False,
     )
     server = uvicorn.Server(config)
+    def run_server() -> None:
+        try:
+            server.run()
+        except BaseException:
+            logger.exception("Local desktop server thread failed")
+            raise
+
     thread = threading.Thread(
-        target=server.run,
+        target=run_server,
         name="bigbox-desktop-server",
         daemon=True,
     )
@@ -112,17 +117,11 @@ def run_desktop() -> None:
     host = "127.0.0.1"
     port = find_free_port(host)
     logger.info("Selected local desktop port: %s", port)
-    settings = get_settings()
-    auth_token = (
-        generate_session_token()
-        if settings.web_auth_enabled
-        else None
-    )
+    auth_token = getattr(app.state, "local_auth_token", None)
     if auth_token is None:
         logger.warning("Web authentication is disabled")
-    application = create_app(settings, auth_token=auth_token)
-    logger.info("FastAPI application created")
-    server, thread = start_server(host, port, application)
+    logger.info("Reusing process-global FastAPI application")
+    server, thread = start_server(host, port, app)
     logger.info("Local desktop server started")
     connector_service = None
     try:

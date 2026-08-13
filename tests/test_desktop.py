@@ -78,7 +78,9 @@ def test_desktop_server_starts_on_dynamic_port():
     assert not thread.is_alive()
 
 
-def test_desktop_server_allows_startup_longer_than_ten_seconds(monkeypatch):
+def test_desktop_server_allows_packaged_cold_start_longer_than_thirty_seconds(
+    monkeypatch,
+):
     server = SimpleNamespace(
         started=False,
         should_exit=False,
@@ -93,7 +95,7 @@ def test_desktop_server_allows_startup_longer_than_ten_seconds(monkeypatch):
             return True
 
     thread = FakeThread()
-    clock = iter((0.0, 10.5))
+    clock = iter((0.0, 45.0))
     monkeypatch.setattr(
         desktop_module.uvicorn,
         "Config",
@@ -121,6 +123,50 @@ def test_desktop_server_allows_startup_longer_than_ten_seconds(monkeypatch):
     assert actual_server is server
     assert actual_thread is thread
     assert server.should_exit is False
+
+
+def test_run_desktop_reuses_process_global_application(monkeypatch):
+    observed = {}
+    server = SimpleNamespace(should_exit=False)
+    thread = SimpleNamespace(join=lambda timeout: observed.setdefault("join", timeout))
+    webview = SimpleNamespace(
+        create_window=lambda title, url, **kwargs: observed.update(
+            title=title,
+            url=url,
+            window=kwargs,
+        ),
+        start=lambda **kwargs: observed.update(webview_start=kwargs),
+    )
+    connector = SimpleNamespace(start_remote_connector=lambda *_args, **_kwargs: None)
+
+    monkeypatch.setattr(desktop_module, "_ensure_single_instance", lambda: None)
+    monkeypatch.setattr(desktop_module, "find_free_port", lambda _host: 54321)
+    monkeypatch.setattr(
+        desktop_module,
+        "start_server",
+        lambda host, port, application: (
+            observed.update(host=host, port=port, application=application)
+            or (server, thread)
+        ),
+    )
+    monkeypatch.setattr(
+        desktop_module.app.state,
+        "local_auth_token",
+        "shared-token",
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "webview", webview)
+    monkeypatch.setitem(sys.modules, "mobile.connector.service", connector)
+
+    desktop_module.run_desktop()
+
+    assert observed["application"] is desktop_module.app
+    assert observed["host"] == "127.0.0.1"
+    assert observed["port"] == 54321
+    assert observed["url"].endswith("/?token=shared-token")
+    assert observed["webview_start"] == {"private_mode": False}
+    assert server.should_exit is True
+    assert observed["join"] == 5
 
 
 def test_packaged_release_switches_to_authoritative_workspace(monkeypatch, tmp_path):

@@ -124,6 +124,21 @@ def test_ready_claim_blocked_and_crash_lease_recovery(tmp_path):
     store.close()
 
 
+def test_same_logical_owner_can_resume_claim_without_stealing_lease(tmp_path):
+    store = make_store(tmp_path)
+    task = create_task(store, "resume")
+    first = store.claim_task(task["task_id"], owner="run:child", lease_seconds=60)
+    assert first is not None
+    assert store.claim_task(task["task_id"], owner="other-run") is None
+
+    resumed = store.claim_task(task["task_id"], owner="run:child", lease_seconds=120)
+
+    assert resumed is not None
+    assert resumed["lease_owner"] == "run:child"
+    assert resumed["lease_expires_at"] >= first["lease_expires_at"]
+    store.close()
+
+
 def test_cross_turn_reuse_and_revision_invalidation_keep_evidence(tmp_path):
     store = make_store(tmp_path)
     first = create_task(store, "fetch", run="turn-1")
@@ -155,6 +170,60 @@ def test_cross_turn_reuse_and_revision_invalidation_keep_evidence(tmp_path):
     assert downstream["output_hash"] is None
     assert downstream["evidence_log"][0]["status"] == "complete"
     assert downstream["evidence_log"][0]["output_hash"]
+    store.close()
+
+
+def test_cross_turn_create_revises_changed_execution_meaning(tmp_path):
+    store = make_store(tmp_path)
+    authority = {"allowed_agents": ["work_agent", "knowledge_agent"]}
+    first = store.create_task(
+        logical_task_id="stable",
+        thread_id="thread",
+        parent_run_id="turn-1",
+        agent="work_agent",
+        task_type="coding",
+        request="inspect",
+        authority=authority,
+    )
+    dependent = store.create_task(
+        logical_task_id="dependent",
+        thread_id="thread",
+        parent_run_id="turn-1",
+        agent="work_agent",
+        task_type="coding",
+        request="apply",
+        authority=authority,
+        depends_on=["stable"],
+    )
+    store.claim_task(first["task_id"], owner="worker")
+    store.complete_task(
+        first["task_id"], owner="worker", output_evidence={"summary": "old"}
+    )
+    store.claim_task(dependent["task_id"], owner="worker")
+    store.complete_task(
+        dependent["task_id"], owner="worker", output_evidence={"summary": "old child"}
+    )
+
+    revised = store.create_task(
+        logical_task_id="stable",
+        thread_id="thread",
+        parent_run_id="turn-2",
+        agent="knowledge_agent",
+        task_type="research",
+        request="inspect",
+        authority=authority,
+    )
+
+    assert revised["revision"] == 2
+    assert revised["status"] == "ready"
+    assert revised["parent_run_id"] == "turn-2"
+    assert revised["agent"] == "knowledge_agent"
+    assert revised["evidence_hash"] is None
+    assert revised["evidence_log"][0]["status"] == "complete"
+    invalidated = store.get_task(dependent["task_id"])
+    assert invalidated["status"] == "pending"
+    assert invalidated["evidence_hash"] is None
+    assert invalidated["evidence_log"][0]["status"] == "complete"
     store.close()
 
 
@@ -632,6 +701,51 @@ def test_graph_claims_ready_dag_node_and_writes_back_evidence(monkeypatch, tmp_p
         waiting = store.get_task_by_logical("wired", subtasks[1]["id"])
         assert waiting["status"] == "pending"
         assert waiting["lease_owner"] is None
+    finally:
+        runtime.shutdown()
+
+
+def test_production_decomposition_creates_and_completes_durable_dag_nodes(
+    monkeypatch, tmp_path
+):
+    from core.agent import BaseAgent
+    from core.routing.orchestrator import decompose_independent_subtasks
+
+    calls = []
+
+    async def fake_arun(self, request, task_type, *args, **kwargs):
+        calls.append(request)
+        return _agent_result(self.name, self.role, request, task_type)
+
+    monkeypatch.setattr(BaseAgent, "arun", fake_arun)
+    runtime = _dag_graph_runtime(tmp_path)
+    try:
+        request = "写一篇产品文章，同时分析 Python 代码风险"
+        expected = decompose_independent_subtasks(request)
+        assert len(expected) == 2
+
+        state = runtime.invoke(request, thread_id="automatic-dag", run_id="turn-1")
+
+        nodes = runtime.subagent_store.list_tasks("automatic-dag")
+        assert calls == [item["request"] for item in expected]
+        assert [node["logical_task_id"] for node in nodes] == [
+            item["id"] for item in expected
+        ]
+        assert [node["status"] for node in nodes] == ["complete", "complete"]
+        assert all(node["evidence_hash"] for node in nodes)
+        assert {node["parent_run_id"] for node in nodes} == {"turn-1"}
+        assert [item["status"] for item in state["subtasks"]] == [
+            "complete",
+            "complete",
+        ]
+
+        # A new turn in the same task reuses the stable completed nodes and
+        # retargets their parent run without repeating specialist side effects.
+        runtime.invoke(request, thread_id="automatic-dag", run_id="turn-2")
+        reused = runtime.subagent_store.list_tasks("automatic-dag")
+        assert calls == [item["request"] for item in expected]
+        assert {node["parent_run_id"] for node in reused} == {"turn-2"}
+        assert [node["revision"] for node in reused] == [1, 1]
     finally:
         runtime.shutdown()
 

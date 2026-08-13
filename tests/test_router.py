@@ -54,6 +54,13 @@ def test_permission_diagnostics_route_to_work_agent():
     assert decision.agent_name == "work_agent"
 
 
+def test_upgrade_risk_analysis_remains_read_only_analysis():
+    decision = AgentRouter().route("分析 MCP v2 的升级风险")
+
+    assert decision.task_type == "analysis"
+    assert decision.agent_name == "knowledge_agent"
+
+
 @pytest.mark.parametrize("input_text", ["写完了吗", "帮我写个备注", "这篇文章看完了吗"])
 def test_broad_writing_words_do_not_trigger_creative_agent(input_text):
     decision = AgentRouter().route(input_text)

@@ -7,7 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 import desktop as desktop_module
-from desktop import _ensure_single_instance, acquire_background_instance, find_free_port, start_server
+from desktop import (
+    _ensure_single_instance,
+    acquire_background_instance,
+    find_free_port,
+    start_server,
+)
 from main import (
     packaged_desktop_log_path,
     prepare_packaged_workspace,

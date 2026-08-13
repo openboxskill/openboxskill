@@ -392,7 +392,7 @@ QWEN_API_KEY=在控制台重新生成的密钥
 QWEN_BASE_URL=https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
 QWEN_MODEL=qwen3.8-max
 QWEN_DECISION_MODEL=qwen3.6-flash
-QWEN_REASONING_EFFORT=xhigh
+QWEN_REASONING_EFFORT=medium
 QWEN_TEMPERATURE=0.6
 ```
 

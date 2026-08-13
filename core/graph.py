@@ -1177,6 +1177,18 @@ def build_graph(
             }
             durable_subtasks = []
             for item in subtasks:
+                # Every production-decomposed child has a durable DAG node.  The
+                # stable logical ID makes a later turn reuse verified evidence;
+                # imported/explicit dependency state is retained by create_task.
+                subagent_store.create_task(
+                    logical_task_id=item["id"],
+                    thread_id=state["thread_id"],
+                    parent_run_id=parent_run_id,
+                    agent=item["agent"],
+                    task_type=item["task_type"],
+                    request=item["request"],
+                    authority=authority,
+                )
                 child = subagent_store.create(
                     logical_id=item["id"],
                     thread_id=state["thread_id"],
@@ -1274,7 +1286,7 @@ def build_graph(
                             "retry": False,
                         }
                         return current, []
-                    if dag_node["status"] != "ready":
+                    if dag_node["status"] not in {"ready", "claimed"}:
                         reason = _dag_wait_reason(dag_node)
                         current["status"] = "incomplete"
                         current["result"] = {"result": f"子任务未启动：{reason}"}

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import os
 import sys
 import traceback
-import asyncio
 from datetime import datetime
 from pathlib import Path
 
@@ -158,9 +158,9 @@ async def run_automation_worker(settings) -> int:
     """Claim durable due work once, using the same runtime dependencies as Web."""
     from capabilities.manager import CapabilityManager
     from context.message_queue import MessageQueue
+    from core.automation_wake import WindowsAutomationWake
     from core.project_guidance import ProjectGuidanceLoader
     from core.project_profiles import ProjectProfileStore
-    from core.automation_wake import WindowsAutomationWake
     from web.runtime import RunRegistry, RuntimeContainer
 
     manager = CapabilityManager(

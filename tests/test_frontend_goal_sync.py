@@ -1,57 +1,101 @@
-"""Static regression checks for multi-window Goal progress sync."""
+"""Behavior-level regression tests for multi-window Goal progress sync."""
 
+from __future__ import annotations
+
+import json
+import subprocess
 from pathlib import Path
 
-SCRIPT = (
-    Path(__file__).parents[1] / "web" / "static" / "app.js"
-).read_text(encoding="utf-8")
+ROOT = Path(__file__).parents[1]
+APP_SCRIPT = (ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+SYNC_SCRIPT = ROOT / "web" / "static" / "goal-sync.js"
 
 
-def test_goal_sync_kinds_extend_view_sync_channel():
-    assert "const GOAL_SYNC_KINDS = new Set([" in SCRIPT
-    for kind in (
-        '"goal_run_started"',
-        '"goal_criterion_progress"',
-        '"goal_audit_decision"',
-        '"goal_next_wake"',
-        '"goal_paused"',
-        '"goal_blocked"',
-        '"goal_complete"',
-    ):
-        assert kind in SCRIPT
+def _run_node(expression: str) -> dict:
+    script = f"""
+const sync = require({json.dumps(str(SYNC_SCRIPT))});
+const result = (() => {{ {expression} }})();
+process.stdout.write(JSON.stringify(result));
+"""
+    completed = subprocess.run(
+        ["node", "-e", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+    )
+    return json.loads(completed.stdout)
 
 
-def test_goal_sync_events_carry_revision_and_sequence():
-    assert "goal_id: goal.goal_id," in SCRIPT
-    assert "revision: goal.revision || 0," in SCRIPT
-    assert "sequence: goal.continuation_round || 0," in SCRIPT
+def test_goal_sync_state_machine_emits_every_progress_kind():
+    result = _run_node(
+        """
+const value = sync.signal({
+  status: "complete",
+  continuation_status: "running",
+  continuation_round: 3,
+  next_continue_at: "2026-08-13T12:00:00Z",
+  last_audit: {decision: "continue", criterion_evidence: {tests: "passed"}},
+});
+return {value, kinds: sync.kinds(value)};
+"""
+    )
+    assert result["value"]["criteria"] == '{"tests":"passed"}'
+    assert set(result["kinds"]) == {
+        "goal_complete",
+        "goal_run_started",
+        "goal_audit_decision",
+        "goal_criterion_progress",
+        "goal_next_wake",
+    }
 
 
-def test_receiver_drops_out_of_order_goal_events():
-    assert "function isStaleGoalSync(event)" in SCRIPT
-    assert "goalSyncSequences.get(event.goal_id)" in SCRIPT
-    assert "current[0] < seen[0]" in SCRIPT
-    assert "current[1] <= seen[1]" in SCRIPT
-    assert "if (isStaleGoalSync(event)) return;" in SCRIPT
+def test_sequence_tracker_rejects_duplicate_and_out_of_order_events():
+    result = _run_node(
+        """
+const tracker = new sync.SequenceTracker();
+const accept = (revision, sequence) => tracker.accept({
+  goal_id: "goal-1", revision, sequence,
+});
+return [
+  accept(1, 1),
+  accept(1, 1),
+  accept(1, 0),
+  accept(1, 2),
+  accept(2, 0),
+  accept(1, 99),
+  accept("3", "1"),
+];
+"""
+    )
+    assert result == [True, False, False, True, True, False, True]
 
 
-def test_receiver_rebuilds_from_persisted_goal_state():
-    # The sender window's memory is never trusted: receivers refetch the
-    # durable goal row (backed by the goal_events journal server-side).
-    assert "function receiveGoalSync(event)" in SCRIPT
-    assert '`/api/threads/${encodeURIComponent(activeThreadId)}/goal`' in SCRIPT
-    assert "renderGoal(await response.json());" in SCRIPT
-    assert "GOAL_SYNC_KINDS.has(event.kind)" in SCRIPT
+def test_sequence_tracker_isolated_by_goal_and_allows_unscoped_events():
+    result = _run_node(
+        """
+const tracker = new sync.SequenceTracker();
+return [
+  tracker.accept({goal_id: "a", revision: 4, sequence: 2}),
+  tracker.accept({goal_id: "b", revision: 1, sequence: 0}),
+  tracker.accept({goal_id: "a", revision: 4, sequence: 1}),
+  tracker.accept({revision: 0, sequence: 0}),
+];
+"""
+    )
+    assert result == [True, True, False, True]
 
 
-def test_goal_complete_reaches_hidden_windows_like_run_settled():
-    # Hidden windows keep the throttled poll as the final-state fallback.
-    assert "document.hidden ? 30_000 : 5_000" in SCRIPT
-    assert 'publishViewChange("run_settled", runThreadId)' in SCRIPT
-    assert 'kinds.push("goal_complete")' in SCRIPT
-    assert "if (!activeRunId) await restoreThread(activeThreadId, true);" in SCRIPT
+def test_page_uses_the_executed_state_machine_and_persisted_refetch():
+    assert "new window.BigboxGoalSync.SequenceTracker()" in APP_SCRIPT
+    assert "window.BigboxGoalSync.kinds(signal)" in APP_SCRIPT
+    assert "return !goalSyncSequences.accept(event);" in APP_SCRIPT
+    assert '`/api/threads/${encodeURIComponent(activeThreadId)}/goal`' in APP_SCRIPT
+    assert "renderGoal(await response.json());" in APP_SCRIPT
+    assert "document.hidden ? 30_000 : 5_000" in APP_SCRIPT
 
 
-def test_render_goal_publishes_sync_signals():
-    assert "function publishGoalSync(goal)" in SCRIPT
-    assert "publishGoalSync(activeGoal);" in SCRIPT
+def test_goal_sync_scripts_are_loaded_in_dependency_order():
+    page = (ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    assert page.index("/static/goal-sync.js") < page.index("/static/app.js")

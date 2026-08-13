@@ -36,6 +36,31 @@ def test_conversation_plan_does_not_force_tools():
     assert plan["max_iterations"] == 3
 
 
+def test_read_only_coding_plan_exposes_only_read_evidence():
+    plan = build_execution_plan(
+        "读取 config/settings.py 后解释配置优先级，不要改代码",
+        "coding",
+    )
+
+    assert plan["requires_tools"] is True
+    assert plan["evidence_tools"] == [
+        "read_workspace_file",
+        "list_workspace_files",
+        "read_web_page",
+        "read_tool_output",
+    ]
+
+
+def test_design_only_n8n_plan_does_not_call_external_service():
+    plan = build_execution_plan(
+        "用 n8n 设计一个每天汇总新闻的自动化工作流",
+        "automation",
+    )
+
+    assert plan["requires_tools"] is False
+    assert plan["evidence_tools"] == []
+
+
 def test_verifier_retries_when_action_has_no_tool_evidence():
     decision = verify_execution(
         {"requires_tools": True, "max_iterations": 3},

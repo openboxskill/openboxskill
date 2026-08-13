@@ -57,6 +57,17 @@ def build_execution_plan(request: str, task_type: str) -> dict[str, Any]:
     required_tool = signals.delegation_tools[0] if signals.delegation_tools else None
     if not requires_tools:
         evidence_tools = []
+    elif signals.read_only:
+        evidence_tools = [
+            tool_name
+            for tool_name in (
+                "read_workspace_file",
+                "list_workspace_files",
+                "read_web_page",
+                "read_tool_output",
+            )
+            if tool_name in contract.allowed_tools
+        ]
     elif required_tool and required_tool in contract.allowed_tools:
         evidence_tools = [required_tool]
     else:

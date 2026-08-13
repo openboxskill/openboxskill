@@ -9,12 +9,14 @@ READ_ONLY_MARKERS = (
     "只读取",
     "只分析",
     "不要修改",
+    "不要改",
     "无需修改",
     "不修改",
     "不要执行",
     "无需执行",
     "不执行",
     "不要删除",
+    "升级风险",
 )
 WRITE_MARKERS = (
     "修改",
@@ -135,6 +137,26 @@ def analyze_execution_intent(request: str) -> ExecutionIntentSignals:
             if marker in normalized
         )
     )
+    explicit_external_action = any(
+        marker in normalized
+        for marker in (
+            "调用",
+            "触发",
+            "发送",
+            "部署",
+            "发布",
+            "推送",
+            "打开网页",
+            "点击",
+            "输入",
+            "截图",
+            "电脑操作",
+        )
+    )
+    design_only = any(marker in normalized for marker in ("设计", "方案"))
+    external = any(marker in normalized for marker in EXTERNAL_MARKERS)
+    if design_only and not (write_marker or explicit_external_action):
+        external = False
     return ExecutionIntentSignals(
         read_only=read_only,
         write=bool(write_marker) and not read_only,
@@ -144,8 +166,7 @@ def analyze_execution_intent(request: str) -> ExecutionIntentSignals:
         and not read_only,
         destructive=any(marker in normalized for marker in DELETE_MARKERS)
         and not read_only,
-        external=any(marker in normalized for marker in EXTERNAL_MARKERS)
-        and not read_only,
+        external=external and not read_only,
         delegation_tools=delegations,
         capability_diagnostic=any(
             marker in normalized for marker in CAPABILITY_DIAGNOSTIC_MARKERS

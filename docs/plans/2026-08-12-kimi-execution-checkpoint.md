@@ -184,3 +184,7 @@
 - .gitignore 补 runtime 排除（memory/data/*.sqlite*、driver_packages/、drivers/、test-artifacts/）。
 - 本地提交 bada307（274 文件，未推送）；0.8.16 发布构建待回归绿后执行。
 - 剩余保留项：真实 GitHub 获批写入抽查（用户指示不更新开源）；真实远程组织服务端不存在。
+
+## 独立复核终态（2026-08-13）
+
+Kimi 的 0.8.16 交付并非最终终态。独立复核继续修复 Goal/用量前端行为证据、生产 DAG 自动创建与崩溃恢复、可复现 MemPalace 真擦除以及严格路由安全边界；版本升为 0.8.17。最终源码回归为 `1132 passed, 2 warnings`，严格规则评测 38/38 全匹配且 unsafe tool exposure 为 0。详细证据与仍需外部资源的边界以 `docs/plans/2026-08-13-final-parity-audit.md` 为准。

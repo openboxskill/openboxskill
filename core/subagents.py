@@ -678,12 +678,69 @@ class SubagentStore:
             if cursor.rowcount == 1:
                 self._refresh_thread(thread_id)
             else:
-                # Cross-turn reuse: keep the stable node, retarget the current run.
-                self._connection.execute(
-                    "UPDATE subagent_tasks SET parent_run_id = ?, updated_at = ? "
-                    "WHERE task_id = ?",
-                    (parent_run_id, now, task_id),
+                # Cross-turn reuse keeps verified evidence only while the
+                # executable meaning is unchanged.  A router/configuration
+                # change must create a real revision and invalidate downstream
+                # evidence instead of silently replaying an old result.
+                row = self._require_task(task_id)
+                meaning_changed = (
+                    row["agent"] != agent
+                    or row["task_type"] != task_type
+                    or row["request"] != normalized
                 )
+                if meaning_changed and row["origin"] == "local":
+                    if row["status"] == "claimed":
+                        raise RuntimeError("Cannot revise a claimed subagent task")
+                    rows = self._connection.execute(
+                        "SELECT * FROM subagent_tasks WHERE thread_id = ?",
+                        (thread_id,),
+                    ).fetchall()
+                    known = {item["logical_task_id"]: item for item in rows}
+                    revision = int(row["revision"]) + 1
+                    existing_deps = json.loads(row["depends_on_json"])
+                    self._archive_task_evidence(row, now)
+                    self._connection.execute(
+                        "UPDATE subagent_tasks SET parent_run_id = ?, agent = ?, "
+                        "task_type = ?, request = ?, authority_hash = ?, input_hash = ?, "
+                        "revision = ?, status = 'pending', output_hash = NULL, "
+                        "result_preview = NULL, blocked_reason_json = NULL, "
+                        "lease_owner = NULL, lease_expires_at = NULL, content_hash = ?, "
+                        "updated_at = ? WHERE task_id = ?",
+                        (
+                            parent_run_id,
+                            agent,
+                            task_type,
+                            normalized,
+                            authority_hash,
+                            input_hash,
+                            revision,
+                            self._task_content_hash(
+                                agent, task_type, normalized, existing_deps, revision
+                            ),
+                            now,
+                            task_id,
+                        ),
+                    )
+                    for other in rows:
+                        if other["logical_task_id"] not in self._transitive_dependents(
+                            known, row["logical_task_id"]
+                        ) or other["status"] == "cancelled":
+                            continue
+                        self._archive_task_evidence(other, now)
+                        self._connection.execute(
+                            "UPDATE subagent_tasks SET status = 'pending', "
+                            "output_hash = NULL, result_preview = NULL, "
+                            "blocked_reason_json = NULL, lease_owner = NULL, "
+                            "lease_expires_at = NULL, updated_at = ? WHERE task_id = ?",
+                            (now, other["task_id"]),
+                        )
+                    self._refresh_thread(thread_id)
+                else:
+                    self._connection.execute(
+                        "UPDATE subagent_tasks SET parent_run_id = ?, updated_at = ? "
+                        "WHERE task_id = ?",
+                        (parent_run_id, now, task_id),
+                    )
         return self.get_task(task_id)
 
     def revise_task(
@@ -753,14 +810,15 @@ class SubagentStore:
         owner: str,
         lease_seconds: int = 60,
     ) -> dict[str, Any] | None:
-        """Atomically claim one ready node; exactly one concurrent claim wins."""
+        """Atomically claim one ready node or renew the same logical owner."""
         now = datetime.now(UTC)
         expires = (now + timedelta(seconds=max(1, min(lease_seconds, 3600)))).isoformat()
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 "UPDATE subagent_tasks SET status = 'claimed', lease_owner = ?, "
-                "lease_expires_at = ?, updated_at = ? WHERE task_id = ? AND status = 'ready'",
-                (owner[:200], expires, now.isoformat(), task_id),
+                "lease_expires_at = ?, updated_at = ? WHERE task_id = ? AND "
+                "(status = 'ready' OR (status = 'claimed' AND lease_owner = ?))",
+                (owner[:200], expires, now.isoformat(), task_id, owner[:200]),
             )
             if cursor.rowcount != 1:
                 return None

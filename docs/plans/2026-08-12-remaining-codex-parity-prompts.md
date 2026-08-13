@@ -1,6 +1,6 @@
 # Bigbox 全盘对齐 Codex：剩余任务执行提示词
 
-更新时间：2026-08-12（已补当前代码审计事实）  
+更新时间：2026-08-12（已补当前代码审计事实）
 工作区：`C:\Users\Administrator\Documents\Bigbox-AI-Agent`
 
 > 若要让 Kimi 一次接管并持续完成全部剩余任务，请直接使用

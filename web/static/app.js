@@ -83,16 +83,8 @@ let greenBottleAudioContext = null;
 let greenBottleSoundEnabled = localStorage.getItem("green-bottle-sound-enabled") !== "false";
 const VIEW_SYNC_KEY = "bigbox-view-sync";
 const TASK_DRAG_MIME = "application/x-bigbox-task+json";
-const GOAL_SYNC_KINDS = new Set([
-  "goal_run_started",
-  "goal_criterion_progress",
-  "goal_audit_decision",
-  "goal_next_wake",
-  "goal_paused",
-  "goal_blocked",
-  "goal_complete",
-]);
-const goalSyncSequences = new Map();
+const GOAL_SYNC_KINDS = new Set(window.BigboxGoalSync.KINDS);
+const goalSyncSequences = new window.BigboxGoalSync.SequenceTracker();
 let lastGoalSyncSignature = "";
 const viewSyncSenderId = crypto.randomUUID();
 const viewSyncChannel = "BroadcastChannel" in window
@@ -153,14 +145,7 @@ function publishViewChange(kind = "mutation", threadId = null, extra = {}) {
 }
 
 function goalSyncSignal(goal) {
-  const audit = goal.last_audit || {};
-  return {
-    status: goal.status,
-    continuation: goal.continuation_status || "",
-    decision: audit.decision || "",
-    criteria: JSON.stringify(audit.criterion_evidence || {}),
-    next: goal.next_continue_at || "",
-  };
+  return window.BigboxGoalSync.signal(goal);
 }
 
 function publishGoalSync(goal) {
@@ -183,14 +168,7 @@ function publishGoalSync(goal) {
   const hadBaseline = lastGoalSyncSignature !== "";
   lastGoalSyncSignature = signature;
   if (!hadBaseline) return; // first render only establishes this window's baseline
-  const kinds = [];
-  if (signal.status === "complete") kinds.push("goal_complete");
-  else if (signal.status === "blocked") kinds.push("goal_blocked");
-  else if (signal.status === "paused") kinds.push("goal_paused");
-  if (signal.continuation === "running") kinds.push("goal_run_started");
-  if (signal.decision) kinds.push("goal_audit_decision");
-  if (signal.criteria !== "{}") kinds.push("goal_criterion_progress");
-  if (signal.next) kinds.push("goal_next_wake");
+  const kinds = window.BigboxGoalSync.kinds(signal);
   if (!kinds.length) return;
   publishViewChange(kinds[0], goal.thread_id || null, {
     goal_id: goal.goal_id,
@@ -202,14 +180,7 @@ function publishGoalSync(goal) {
 
 function isStaleGoalSync(event) {
   // Drop out-of-order replays: only newer (revision, sequence) pairs apply.
-  if (!event.goal_id) return false;
-  const seen = goalSyncSequences.get(event.goal_id) || [-1, -1];
-  const current = [event.revision || 0, event.sequence || 0];
-  if (current[0] < seen[0] || (current[0] === seen[0] && current[1] <= seen[1])) {
-    return true;
-  }
-  goalSyncSequences.set(event.goal_id, current);
-  return false;
+  return !goalSyncSequences.accept(event);
 }
 
 function receiveGoalSync(event) {
@@ -2719,13 +2690,7 @@ async function loadUsage() {
   }
 }
 
-const usageWindowLabels = {"24h": "最近 24 小时", "7d": "最近 7 天", "30d": "最近 30 天"};
-
-function usageGroupText(groups) {
-  const entries = Object.entries(groups || {});
-  if (!entries.length) return "—";
-  return entries.map(([name, item]) => `${name} ${item.calls}`).join(" · ");
-}
+const usageWindowLabels = window.BigboxUsageView.WINDOW_LABELS;
 
 async function loadUsageStats() {
   const container = $("#usage-window-stats");
@@ -2734,21 +2699,17 @@ async function loadUsageStats() {
     const response = await apiFetch("/api/usage/stats");
     if (!response.ok) throw new Error();
     const stats = await response.json();
-    Object.entries(stats.windows || {}).forEach(([name, windowStats]) => {
-      const total = windowStats.total || {};
+    window.BigboxUsageView.windowCards(stats).forEach((view) => {
       const card = document.createElement("article");
       card.className = "usage-window-card";
       card.innerHTML =
         `<div><strong></strong><span></span></div><p></p><small></small><small></small>`;
-      card.querySelector("strong").textContent = usageWindowLabels[name] || name;
-      card.querySelector("span").textContent =
-        `${windowStats.model_calls || 0} 次模型调用 · 失败 ${((total.failure_rate || 0) * 100).toFixed(0)}% · fallback ${((total.fallback_rate || 0) * 100).toFixed(0)}%`;
-      card.querySelector("p").textContent =
-        `P50 ${total.duration_p50_ms || 0}ms · P95 ${total.duration_p95_ms || 0}ms · `
-        + `${(total.input_tokens || 0) + (total.output_tokens || 0)} tokens`;
+      card.querySelector("strong").textContent = view.label;
+      card.querySelector("span").textContent = view.summary;
+      card.querySelector("p").textContent = view.latency;
       const notes = card.querySelectorAll("small");
-      notes[0].textContent = `层级：${usageGroupText(windowStats.by_tier)}`;
-      notes[1].textContent = `策略：${usageGroupText(windowStats.by_policy)}`;
+      notes[0].textContent = view.tiers;
+      notes[1].textContent = view.policies;
       container.append(card);
     });
   } catch {
@@ -2757,10 +2718,7 @@ async function loadUsageStats() {
 }
 
 function suggestionBasisText(suggestion) {
-  const basis = suggestion.basis || {};
-  return Object.entries(basis)
-    .map(([key, value]) => `${key}=${typeof value === "number" && value < 1 ? (value * 100).toFixed(0) + "%" : value}`)
-    .join(" · ");
+  return window.BigboxUsageView.basisText(suggestion);
 }
 
 async function applyUsageSuggestion(suggestion, button, errorSlot) {
@@ -2770,18 +2728,7 @@ async function applyUsageSuggestion(suggestion, button, errorSlot) {
     const configResponse = await apiFetch("/api/model-config");
     if (!configResponse.ok) throw new Error("配置读取失败，未应用");
     const config = await configResponse.json();
-    const body = {
-      provider: config.provider,
-      model: config.model,
-      decision_model: config.decision_model,
-      routing_mode: config.routing_mode || "balanced",
-      long_context_ratio: config.routing_long_context_ratio ?? 0.65,
-      api_key: null,
-      reasoning_effort: config.reasoning_effort,
-      temperature: config.temperature,
-    };
-    if (suggestion.kind === "routing_mode") body.routing_mode = suggestion.proposed;
-    if (suggestion.kind === "long_context_ratio") body.long_context_ratio = suggestion.proposed;
+    const body = window.BigboxUsageView.applyBody(config, suggestion);
     const response = await apiFetch("/api/model-config", {
       method: "PUT",
       headers: {"Content-Type": "application/json"},
@@ -2803,28 +2750,25 @@ async function loadUsageSuggestions() {
     const response = await apiFetch("/api/usage/suggestions");
     if (!response.ok) throw new Error();
     const payload = await response.json();
-    if (payload.status !== "ok") {
+    const view = window.BigboxUsageView.suggestionView(payload);
+    if (!view.available) {
       container.innerHTML = `<small class="usage-note"></small>`;
-      container.querySelector("small").textContent =
-        `策略建议不可用：${payload.reason || "样本不足"}`;
+      container.querySelector("small").textContent = view.message;
       return;
     }
-    (payload.suggestions || []).forEach((suggestion) => {
+    view.cards.forEach((suggestionView) => {
+      const suggestion = suggestionView.raw;
       const card = document.createElement("article");
       card.className = "usage-suggestion-card";
       card.innerHTML =
         `<div><strong></strong><span></span></div><p class="suggestion-impact"></p>`
         + `<small class="suggestion-basis"></small><small class="suggestion-protection"></small>`
         + `<p class="suggestion-error"></p><button type="button">应用此建议</button>`;
-      const title = suggestion.kind === "routing_mode"
-        ? `策略 ${suggestion.current} → ${suggestion.proposed}`
-        : `长上下文阈值 ${suggestion.current} → ${suggestion.proposed}`;
-      card.querySelector("strong").textContent = title;
-      card.querySelector("span").textContent =
-        `${usageWindowLabels[suggestion.window] || suggestion.window} · 样本 ${suggestion.sample_size} 次`;
-      card.querySelector(".suggestion-impact").textContent = suggestion.estimated_impact || "";
-      card.querySelector(".suggestion-basis").textContent = suggestionBasisText(suggestion);
-      card.querySelector(".suggestion-protection").textContent = suggestion.protection || "";
+      card.querySelector("strong").textContent = suggestionView.title;
+      card.querySelector("span").textContent = suggestionView.sample;
+      card.querySelector(".suggestion-impact").textContent = suggestionView.impact;
+      card.querySelector(".suggestion-basis").textContent = suggestionView.basis;
+      card.querySelector(".suggestion-protection").textContent = suggestionView.protection;
       card.querySelector("button").addEventListener("click", (event) =>
         applyUsageSuggestion(suggestion, event.target, card.querySelector(".suggestion-error")));
       container.append(card);

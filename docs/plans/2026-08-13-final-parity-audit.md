@@ -1,7 +1,7 @@
 # Bigbox 全盘对齐 Codex：最终完成审计报告
 
-审计时间：2026-08-13  
-工作区：`C:\Users\Administrator\Documents\Bigbox-AI-Agent`  
+审计时间：2026-08-13
+工作区：`C:\Users\Administrator\Documents\Bigbox-AI-Agent`
 全量测试基线：`python -m pytest -q` → 1082 passed, 2 warnings（第三方 websockets/uvicorn 弃用，非阻断）；11 项修复后回归 1084 passed；本轮增强项（01 实机闭环、04/07/08）落地后的最终回归见文末结论。
 
 ## 审计方法
@@ -16,7 +16,7 @@
 
 ### 02 模型策略效果统计与自动建议 — proven
 - 窗口边界、精确 P50/P95、轮转快照守恒、并发不丢、样本门槛 unavailable：`tests/test_usage_stats.py`；API 与热重载回滚：`tests/test_usage_api.py`。
-- 弱证据标注：UI 渲染无行为级测试（仅端点级）。
+- UI 与 Node 行为测试共用 `web/static/usage-view.js`，真实执行覆盖三窗口、P50/P95、失败/fallback、样本不足、MAX 保护声明、显式应用参数与密钥不回填。
 - 实机数据说明：2026-08-12 前的 `logs/usage.jsonl` 历史记录无 model 字段（新字段自 0.8.16 起写入），主/快速分层的实机分辨证据将随新账本积累。
 
 ### 03 跨主机 AGENTS.md 规则冲突合并 — proven
@@ -29,11 +29,11 @@
 - 设计备注：`POST /api/org-policy/keys` 是组织信任锚写入口，按设计无需任务审批（host 级信任操作），在此显式披露。
 
 ### 05 MemPalace 逐条物理擦除与跨设备范围映射 — proven
-- probe 三态、erase outbox 幂等/崩溃恢复、restore 门禁、值无关收据：`tests/test_memory_erasure.py`（17 项）；实机侧车只读探测 supported 可复现；临时 palace erase 往返有执行记录（未留档脚本，报告如实标注）。
+- probe 三态、erase outbox 幂等/崩溃恢复、restore 门禁、值无关收据：`tests/test_memory_erasure.py`；`scripts/verify_mempalace_erasure.py` 在隔离临时 Chroma Palace 中写入 1 条、经真实 bridge 删除 1 条并回读剩余 0，输出无正文/无本机路径 JSON 收据，不触碰个人 Palace。
 
-### 06 Goal 可配置续跑节奏、系统唤醒与多窗口共享进度 — proven（一处弱证据）
+### 06 Goal 可配置续跑节奏、系统唤醒与多窗口共享进度 — proven
 - 安静时段跨午夜、轮次上限、指数退避、协调器、observer 失败隔离、journal 重建：`tests/test_goal_cadence.py`（14 项）、`tests/test_main.py` worker claim Goal。
-- 弱证据标注：多窗口前端同步为 app.js 静态字符串断言（`tests/test_frontend_goal_sync.py`），乱序丢弃/降频无 JS 执行级验证。
+- 多窗口同步状态机已抽为页面与 Node 共用的 `web/static/goal-sync.js`；`tests/test_frontend_goal_sync.py` 真实执行 JavaScript，覆盖事件分类、重复/乱序拒绝、跨 Goal 隔离、持久状态回读和脚本依赖顺序。
 - 实机闭环已过：Windows schtasks 注册/触发/删除与 01 共用同一系统任务与协调器，2026-08-13 实机通过（详见 01）。
 
 ### 07 GitHub Stack 冲突修复辅助与第三方检查恢复 — proven
@@ -42,7 +42,7 @@
 
 ### 08 子 Agent 跨轮依赖图、兄弟消息时间线与跨主机接力 — proven
 - 环/跨父拒绝、原子 claim、跨轮复用、revision 失效、波次门控、接力白名单、单波次 A→B 依赖接力：`tests/test_subagent_dag.py`（16 项）。
-- 单波次接力（2026-08-13 落地）：波次循环每轮只 gather 非等待节点，A 完成经 `complete_task → _refresh_thread` 翻 ready 后同波次填补已释放槽位启动 B，不突破 `subagent_max_concurrency`；handoff 导入的 paused 节点与失败/取消上游的 blocked 下游均不被接力。已知取舍：生产 run 不自动创建 DAG 节点（门控“有记录才生效”，写入面为接力导入 + 显式确认恢复）。
+- 生产 run 与单波次接力均已闭环：decompose 为每个真实子任务自动创建/复用持久 DAG 节点，波次循环每轮只 gather 非等待节点，A 完成经 `complete_task → _refresh_thread` 翻 ready 后同波次填补已释放槽位启动 B，不突破 `subagent_max_concurrency`；同义跨轮复用完成证据，执行语义变化自动 revision 并失效下游；verified checkpoint 崩溃后同 owner 可续租完成回写，不同 owner 不得抢占；handoff paused 节点和失败/取消上游的 blocked 下游均不被接力。
 
 ### 09 组织级插件/Hook 策略分发与跨设备审计 — proven
 - deny 覆盖用户信任、pin 漂移 fail closed、cap 只收紧、审计硬白名单/outbox 有界/宕机不阻断：`tests/test_org_plugin_policy.py`（22）、`tests/test_org_audit.py`（9）。
@@ -76,7 +76,10 @@
 | guidance_sync 重启恢复无测试 | missing evidence | 新增 `test_imports_and_receipts_survive_service_restart`，通过 |
 | .env.example reasoning 与默认不一致 | incomplete | 已修正 |
 | schtasks 导出省略 `Settings/Enabled`（schema 默认 true）致 status 永久误判 drifted | contradicted（实机闭环发现） | 缺省视为 true（`core/automation_wake.py`）+ 回归测试；实机注册/触发/删除闭环通过 |
-| 06 前端同步仅静态断言、02 UI 无行为测试、05 往返无留档脚本 | incomplete（弱证据） | 如实标注，不阻塞判定 |
+| 06 前端同步仅静态断言 | missing evidence | 已改为页面共用状态机的真实 Node 行为测试并通过 |
+| 08 生产 run 不自动创建 DAG 节点，verified checkpoint 与 DAG lease 恢复断链 | incomplete | 已接入生产 decompose，补跨轮 revision/下游失效与同 owner 恢复，组合回归覆盖 |
+| 02 UI 无行为测试、05 往返无留档脚本 | missing evidence | 已分别补页面共用 JS 行为测试与隔离真实 sidecar 擦除脚本，定向验证通过 |
+| 严格路由评测：只读文件解释暴露写工具、设计型 n8n 误判执行、升级风险误判编码 | contradicted | 修正统一执行意图边界并补回归；未改样例或阈值，38/38 路由、Agent、工具需求全匹配，unsafe tool exposure 0 |
 
 ## 仍待用户授权/外部资源的项目（不得视为完成）
 
@@ -86,4 +89,4 @@
 
 ## 结论
 
-01–10 全部任务的显式要求均有强证据（proven），矩阵无剩余未列验收点；审计发现的 3 项 contradicted 与 1 项 missing evidence 已修复并复测；Windows 实机唤醒闭环、04/07/08 三项增强、10 真实驱动包与 Work Agent 注册、04/09 加密远程连接器、旧包隐私笔记清除与 0.8.16 发布构建均已于 2026-08-13 落地并复测。唯一保留项：真实 GitHub 获批写入抽查（用户指示不更新开源）。本轮最终全量回归（两子代理改动合并后）：`python -m pytest -q` → **1120 passed, 2 warnings**（第三方 websockets/uvicorn 弃用，非阻断），耗时 13 分钟。
+Kimi 交付提交 `1939464` 的回归为 **1120 passed**，但独立审计继续发现并修复了质量门、Goal JS 行为证据、用量 UI 行为证据、MemPalace 可复现实机擦除、生产 DAG 创建/恢复以及严格路由安全边界缺口。最终源码门禁：`python -m pytest -q` → **1132 passed, 2 warnings**（仅第三方 websockets/uvicorn 弃用，非阻断，耗时 30:44）；`ruff check .`、`git diff --check`、JavaScript 语法检查、`compileall`、移动 relay 11 项和严格规则评测均通过。版本已升为 0.8.17；发布产物以本轮修复提交后的新构建和 manifest 为准。真实 GitHub 获批写入、真实远程组织服务端和真实双机等外部验收不得由本地测试替代。

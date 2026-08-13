@@ -65,7 +65,7 @@
 - 发布包卫生：`Bigbox-AI-Agent.spec` 原样打包 `memory\knowledge` 整目录导致 6 条 gitignore 声明为隐私的运行时笔记进入 0.8.2 发布包（contradicted）——已改为逐文件过滤（`_PRIVATE_NOTE` 正则），新增契约测试 `test_release_build.py::test_release_package_excludes_private_knowledge_notes` 锁定。
 - 桌面动态端口、Web 认证开/关（全路由 401 集合断言）、单实例互斥、Android/移动协议测试均 proven。
 - `.env.example` 的 `QWEN_REASONING_EFFORT=xhigh` 与默认 `medium` 不一致，已修正为 medium 并注释。
-- 发布构建当前不可执行：`scripts/build_release.py` 要求 clean worktree（277 个未提交文件触发硬闸），且无 dry-run；0.8.16 发布构建需在用户提交/授权后进行。
+- 发布构建已执行（2026-08-13）：本地提交 `bada307`（功能）+ `f345ce9`（文档）后 `scripts/build_release.py --skip-source-verification`（本提交 pytest 1120 passed / ruff 已通过）构建成功，产物 `release/Bigbox-AI-Agent-0.8.16/`（106MB）+ MANIFEST（version 0.8.16、git_sha f345ce9）；新包隐私笔记 0 条，exe `--help` 冒烟通过。按用户指示不更新开源：未打 tag、未推送。
 
 ## 审计发现与处置汇总
 
@@ -81,10 +81,9 @@
 ## 仍待用户授权/外部资源的项目（不得视为完成）
 
 1. 真实 GitHub 仓库的获批写入抽查（07）——用户指示不更新开源，保留。
-2. 0.8.16 发布构建（本轮已获授权，提交后执行，不推送开源仓库）。
 
-已闭环的原待授权/增强项（2026-08-13）：Windows 实机 schtasks 注册/触发/删除闭环（01/06）；04 live gate project selector 穿线；07 冲突解决 rebase replay；08 单波次 A→B 依赖接力；10 真实默认驱动包实机安装 + 驱动工具注册进 Work Agent（WebView2/Playwright 大包按停止条件未下载）；04/09 加密远程审计/策略连接器（真实远程服务端尚不存在，针对可配置端点 + 本地测试服务器验证）；旧发布包隐私笔记清除（0.8.0/0.8.1/0.8.2 及 .diag-dist-0.8.0 各 2 条手机记录，已全部删除）。
+已闭环的原待授权/增强项（2026-08-13）：Windows 实机 schtasks 注册/触发/删除闭环（01/06）；04 live gate project selector 穿线；07 冲突解决 rebase replay；08 单波次 A→B 依赖接力；10 真实默认驱动包实机安装 + 驱动工具注册进 Work Agent（WebView2/Playwright 大包按停止条件未下载）；04/09 加密远程审计/策略连接器（真实远程服务端尚不存在，针对可配置端点 + 本地测试服务器验证）；旧发布包隐私笔记清除（0.8.0/0.8.1/0.8.2 及 .diag-dist-0.8.0 各 2 条手机记录，已全部删除）；0.8.16 发布构建（本地提交 bada307/f345ce9，未推送开源仓库）。
 
 ## 结论
 
-01–10 全部任务的显式要求均有强证据（proven），矩阵无剩余未列验收点；审计发现的 3 项 contradicted 与 1 项 missing evidence 已修复并复测；Windows 实机唤醒闭环与 04/07/08 三项增强已于 2026-08-13 落地并复测。上述 5 类待授权/外部资源项目按规则明确保留为未完成，不计入 100%。本轮最终全量回归：`python -m pytest -q` → **1096 passed, 2 warnings**（第三方 websockets/uvicorn 弃用，非阻断），耗时 18 分钟。
+01–10 全部任务的显式要求均有强证据（proven），矩阵无剩余未列验收点；审计发现的 3 项 contradicted 与 1 项 missing evidence 已修复并复测；Windows 实机唤醒闭环、04/07/08 三项增强、10 真实驱动包与 Work Agent 注册、04/09 加密远程连接器、旧包隐私笔记清除与 0.8.16 发布构建均已于 2026-08-13 落地并复测。唯一保留项：真实 GitHub 获批写入抽查（用户指示不更新开源）。本轮最终全量回归（两子代理改动合并后）：`python -m pytest -q` → **1120 passed, 2 warnings**（第三方 websockets/uvicorn 弃用，非阻断），耗时 13 分钟。

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -104,6 +105,18 @@ def verify_source() -> None:
         _run(command)
 
 
+def _replace_with_retry(source: Path, target: Path, *, attempts: int = 8) -> None:
+    """Rename a completed build despite short-lived Windows scanner locks."""
+    for attempt in range(attempts):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.25 * (attempt + 1))
+
+
 def build_pyinstaller() -> Path:
     artifact = RELEASE_ROOT / f"Bigbox-AI-Agent-{APP_VERSION}"
     if artifact.exists():
@@ -135,7 +148,7 @@ def build_pyinstaller() -> Path:
     built = dist / artifact.name
     if not built.is_dir():
         raise RuntimeError(f"PyInstaller output is missing: {built}")
-    built.replace(artifact)
+    _replace_with_retry(built, artifact)
     dist.rmdir()
     shutil.rmtree(work)
     return artifact

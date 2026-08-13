@@ -7,6 +7,7 @@ import json
 import re
 import tomllib
 from pathlib import Path
+from unittest.mock import Mock
 
 from scripts import build_release
 
@@ -138,3 +139,18 @@ def test_written_manifest_is_valid_json(tmp_path: Path, monkeypatch) -> None:
 
     assert path.name == "Bigbox-AI-Agent-0.8.0.MANIFEST.json"
     assert payload["files"][0]["path"] == "app.exe"
+
+
+def test_release_directory_move_retries_transient_windows_denial(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    target = tmp_path / "target"
+    source = Mock()
+    source.replace.side_effect = [PermissionError("busy"), target]
+
+    monkeypatch.setattr(build_release.time, "sleep", lambda seconds: None)
+
+    build_release._replace_with_retry(source, target)
+
+    assert source.replace.call_count == 2

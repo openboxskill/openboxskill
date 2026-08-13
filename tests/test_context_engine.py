@@ -30,6 +30,69 @@ def test_context_engine_assembles_all_available_layers(tmp_path):
     assert bundle.stats.used <= bundle.stats.budget
 
 
+def test_context_engine_renders_withdrawn_and_quoted_messages(tmp_path):
+    memory = MemoryManager(tmp_path / "data")
+    sessions = SessionStore(tmp_path / "sessions")
+    sessions.save(
+        "chat-actions",
+        [
+            {
+                "id": "withdrawn-1",
+                "role": "user",
+                "content": "撤回前的敏感内容",
+                "withdrawn": True,
+                "withdrawn_at": "2026-07-29T01:02:03+00:00",
+            },
+            {
+                "id": "quote-1",
+                "role": "user",
+                "content": "继续解释",
+                "quote": {
+                    "message_id": "assistant-1",
+                    "snippet": "原回答摘要",
+                },
+            },
+        ],
+    )
+    engine = ContextEngine(memory, sessions, max_tokens=10_000)
+
+    bundle = engine.assemble(
+        thread_id="chat-actions",
+        query="继续",
+        agent="knowledge_agent",
+        task_type="analysis",
+    )
+
+    assert (
+        "[用户在 2026-07-29T01:02:03+00:00 撤回了这条消息]"
+        in bundle.rendered
+    )
+    assert "撤回前的敏感内容" not in bundle.rendered
+    assert '[引用了: \\"原回答摘要\\"]\\n继续解释' in bundle.rendered
+    assert sessions.load("chat-actions")["messages"][1]["quote"]["message_id"] == (
+        "assistant-1"
+    )
+
+    current = engine.assemble(
+        thread_id="chat-actions",
+        query="当前问题",
+        agent="knowledge_agent",
+        task_type="analysis",
+        incoming_messages=[
+            {
+                "id": "quote-current",
+                "role": "user",
+                "content": "当前问题",
+                "quote": {
+                    "message_id": "assistant-2",
+                    "snippet": "当前引用摘要",
+                },
+            }
+        ],
+    )
+    assert '[引用了: \\"当前引用摘要\\"]\\n当前问题' in current.rendered
+
+
 def test_context_engine_hard_limits_rendered_context(tmp_path):
     memory = MemoryManager(tmp_path / "data")
     memory.save_user_info({"large": "x" * 10_000})
@@ -145,3 +208,52 @@ def test_session_summary_text_enters_context_without_revision_metadata(tmp_path)
     assert "用户决定采用方案 B" in bundle.rendered
     assert "covers_message_ids" not in bundle.rendered
     assert bundle.stats.layers["session_summary"] == 1
+
+
+def test_project_guidance_enters_context_with_auditable_sources(tmp_path):
+    engine = ContextEngine(
+        MemoryManager(tmp_path / "data"),
+        SessionStore(tmp_path / "sessions"),
+        max_tokens=2_000,
+    )
+
+    bundle = engine.assemble(
+        thread_id="guided",
+        query="修改代码",
+        agent="work_agent",
+        task_type="coding",
+        project_guidance="### 规则 1: C:\\demo\\AGENTS.md\n先运行测试",
+        project_guidance_sources=["C:\\demo\\AGENTS.md"],
+    )
+
+    assert "项目规则" in bundle.rendered
+    assert "先运行测试" in bundle.rendered
+    assert bundle.stats.layers["project_guidance"] == 1
+    assert bundle.stats.provenance["project_guidance"] == ["C:\\demo\\AGENTS.md"]
+
+
+def test_active_goal_enters_high_priority_context(tmp_path):
+    engine = ContextEngine(
+        MemoryManager(tmp_path / "data"),
+        SessionStore(tmp_path / "sessions"),
+        max_tokens=2_000,
+    )
+    goal = {
+        "goal_id": "goal-1",
+        "objective": "完成完整迁移",
+        "success_criteria": ["全量测试通过"],
+        "constraints": ["不扩大权限"],
+        "status": "active",
+    }
+
+    bundle = engine.assemble(
+        thread_id="goal-thread",
+        query="继续",
+        agent="work_agent",
+        task_type="coding",
+        goal=goal,
+    )
+
+    assert "长期目标" in bundle.rendered
+    assert "完成完整迁移" in bundle.rendered
+    assert bundle.stats.layers["goal"] == len(goal)

@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from core.agent import NATURAL_RESPONSE_STYLE, extract_text_content
 from core.execution.cancellation import AgentRunCancelled, raise_if_cancelled
 from core.execution.outcomes import ExecutionOutcome
-from usage.manager import UsageManager
+from usage.manager import UsageManager, selection_usage_kwargs
 
 MAX_FINAL_RESPONSE_INPUT_CHARACTERS = 12_000
 
@@ -49,8 +49,11 @@ class FinalResponseComposer:
         model: BaseChatModel | None,
         provider: str,
         usage: UsageManager,
+        *,
+        fast_model: BaseChatModel | None = None,
     ) -> None:
         self.model = model
+        self.fast_model = fast_model
         self.provider = provider
         self.usage = usage
 
@@ -61,17 +64,19 @@ class FinalResponseComposer:
         task_type: str,
         outcome: ExecutionOutcome,
         verification: dict[str, Any],
+        model_selection: dict[str, Any] | None = None,
     ) -> tuple[str, str]:
         """Return content and mode; safely fall back to the verified draft."""
         draft = outcome["draft"].strip()
-        if self.model is None or task_type == "conversation":
+        selected_model = self._selected_model(model_selection)
+        if selected_model is None or task_type == "conversation":
             return draft, "draft"
 
         messages = self._messages(request, outcome, verification)
         started = monotonic()
         try:
             raise_if_cancelled()
-            response = await self.model.ainvoke(messages)
+            response = await selected_model.ainvoke(messages)
             raise_if_cancelled()
             content = extract_text_content(response.content).strip()
             if not content:
@@ -84,6 +89,7 @@ class FinalResponseComposer:
                 "final_response",
                 success=False,
                 duration_ms=int((monotonic() - started) * 1000),
+                **selection_usage_kwargs(model_selection),
             )
             return draft, "fallback"
 
@@ -95,6 +101,7 @@ class FinalResponseComposer:
             duration_ms=int((monotonic() - started) * 1000),
             input_tokens=int(metadata.get("input_tokens", 0)),
             output_tokens=int(metadata.get("output_tokens", 0)),
+            **selection_usage_kwargs(model_selection),
         )
         validated = self._validate_claims(content, draft, outcome)
         return (validated, "model") if validated == content else (validated, "claim_fallback")
@@ -107,10 +114,12 @@ class FinalResponseComposer:
         outcome: ExecutionOutcome,
         verification: dict[str, Any],
         on_delta: Callable[[str], None],
+        model_selection: dict[str, Any] | None = None,
     ) -> tuple[AIMessage, str]:
         """Buffer model chunks, validate claims, then emit only trusted content."""
         draft = outcome["draft"].strip()
-        if self.model is None or task_type == "conversation":
+        selected_model = self._selected_model(model_selection)
+        if selected_model is None or task_type == "conversation":
             if draft:
                 on_delta(draft)
             return AIMessage(content=draft), "draft"
@@ -121,7 +130,7 @@ class FinalResponseComposer:
         usage = {"input_tokens": 0, "output_tokens": 0}
         try:
             raise_if_cancelled()
-            async for chunk in self.model.astream(messages):
+            async for chunk in selected_model.astream(messages):
                 raise_if_cancelled()
                 metadata = getattr(chunk, "usage_metadata", None) or {}
                 for key, current in usage.items():
@@ -141,6 +150,7 @@ class FinalResponseComposer:
                     duration_ms=int((monotonic() - started) * 1000),
                     input_tokens=usage["input_tokens"],
                     output_tokens=usage["output_tokens"],
+                    **selection_usage_kwargs(model_selection),
                 )
                 if draft:
                     on_delta(draft)
@@ -150,6 +160,7 @@ class FinalResponseComposer:
                 task_type=task_type,
                 outcome=outcome,
                 verification=verification,
+                model_selection=model_selection,
             )
             if content:
                 on_delta(content)
@@ -161,6 +172,7 @@ class FinalResponseComposer:
                 task_type=task_type,
                 outcome=outcome,
                 verification=verification,
+                model_selection=model_selection,
             )
             if content:
                 on_delta(content)
@@ -177,9 +189,18 @@ class FinalResponseComposer:
             duration_ms=int((monotonic() - started) * 1000),
             input_tokens=usage["input_tokens"],
             output_tokens=usage["output_tokens"],
+            **selection_usage_kwargs(model_selection),
         )
         mode = "stream" if content == candidate else "stream_claim_fallback"
         return AIMessage(content=content), mode
+
+    def _selected_model(
+        self,
+        model_selection: dict[str, Any] | None,
+    ) -> BaseChatModel | None:
+        if (model_selection or {}).get("tier") == "fast" and self.fast_model is not None:
+            return self.fast_model
+        return self.model
 
     @staticmethod
     def _validate_claims(

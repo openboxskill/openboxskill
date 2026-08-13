@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
 
+from core.safety.approval_store import ApprovalStatus, ApprovalStore
 from core.safety.trust import REDACTED, is_secret_key, redact_data, redact_text
 
 ApprovalDecision = Literal["approved", "denied", "timeout", "cancelled"]
@@ -37,6 +38,8 @@ class ApprovalRequest:
     arguments_preview: dict[str, str]
     created_at: float
     expires_at: float
+    kind: str = "risk"
+    thread_id: str = ""
 
 
 @dataclass(slots=True)
@@ -74,6 +77,8 @@ class ApprovalBroker:
         *,
         timeout_seconds: float = 120.0,
         mode: ApprovalMode = "gate",
+        store: ApprovalStore | None = None,
+        org_gate: Any | None = None,
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("approval timeout must be positive")
@@ -81,6 +86,8 @@ class ApprovalBroker:
             raise ValueError(f"Unsupported approval mode: {mode}")
         self.timeout_seconds = timeout_seconds
         self.mode = mode
+        self.store = store
+        self.org_gate = org_gate
         self._lock = threading.Lock()
         self._records: dict[str, _PendingApproval] = {}
         self._closed = False
@@ -113,6 +120,8 @@ class ApprovalBroker:
                 )
                 self._records[request.approval_id] = record
                 created = True
+                if self.store is not None:
+                    self.store.record_pending(stored_request)
             if self._closed:
                 self._finish_locked(record, "cancelled")
             elif self.mode == "auto_deny":
@@ -205,7 +214,7 @@ class ApprovalBroker:
             return len(expired)
 
     def shutdown(self) -> int:
-        """Close the broker and wake all currently waiting callers."""
+        """Interrupt and wake callers so stale approvals cannot be reused."""
         with self._lock:
             self._closed = True
             records = [
@@ -214,18 +223,26 @@ class ApprovalBroker:
                 if record.decision is None
             ]
             for record in records:
-                self._finish_locked(record, "cancelled")
+                self._finish_locked(record, "cancelled", durable_status="interrupted")
             return len(records)
 
-    @staticmethod
     def _finish_locked(
+        self,
         record: _PendingApproval,
         decision: ApprovalDecision,
+        *,
+        durable_status: ApprovalStatus | None = None,
     ) -> None:
         if record.decision is not None:
             return
         record.decision = decision
         record.resolved_at = time.time()
+        if self.store is not None:
+            self.store.set_status(
+                record.request.approval_id,
+                durable_status or decision,
+                expected=("pending",),
+            )
         record.event.set()
 
     @staticmethod

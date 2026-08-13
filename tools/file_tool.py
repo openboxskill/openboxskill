@@ -7,6 +7,8 @@ import os
 import shutil
 from pathlib import Path
 
+from capabilities.permission_rules import PermissionRules
+
 
 class FileTool:
     """Read and write text files beneath explicitly authorized roots."""
@@ -73,6 +75,7 @@ class FileTool:
         workspace: str | Path = ".",
         *,
         allowed_roots: list[str | Path] | None = None,
+        permission_rules: PermissionRules | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
         self.allowed_roots = [
@@ -81,26 +84,47 @@ class FileTool:
         ]
         if self.workspace not in self.allowed_roots:
             self.allowed_roots.insert(0, self.workspace)
+        self.permission_rules = permission_rules or PermissionRules(self.allowed_roots)
 
-    def _resolve(self, relative_path: str) -> Path:
+    def _resolve(
+        self,
+        relative_path: str,
+        operation: str = "read",
+        *,
+        enforce_rules: bool = True,
+    ) -> Path:
         supplied = Path(relative_path).expanduser()
-        path = (supplied if supplied.is_absolute() else self.workspace / supplied).resolve()
-        root = next(
+        candidate = supplied if supplied.is_absolute() else self.workspace / supplied
+        lexical_path = Path(os.path.abspath(candidate))
+        path = candidate.resolve()
+        lexical_root = next(
             (
-                candidate
-                for candidate in self.allowed_roots
-                if path == candidate or candidate in path.parents
+                item
+                for item in self.allowed_roots
+                if lexical_path == item or item in lexical_path.parents
             ),
             None,
         )
-        if root is None:
+        resolved_root = next(
+            (
+                item
+                for item in self.allowed_roots
+                if path == item or item in path.parents
+            ),
+            None,
+        )
+        if lexical_root is None or resolved_root is None:
             roots = ", ".join(str(item) for item in self.allowed_roots)
             raise PermissionError(
                 f"需要目录权限：{path.parent}。当前已授权目录：{roots}"
             )
-        relative_parts = path.relative_to(root).parts
-        if self._is_protected(relative_parts):
+        lexical_parts = lexical_path.relative_to(lexical_root).parts
+        resolved_parts = path.relative_to(resolved_root).parts
+        if self._is_protected(lexical_parts) or self._is_protected(resolved_parts):
             raise ValueError("Protected secrets and runtime state cannot be accessed")
+        if enforce_rules:
+            self.permission_rules.check_path(lexical_path, operation)
+            self.permission_rules.check_path(path, operation)
         return path
 
     @classmethod
@@ -125,7 +149,7 @@ class FileTool:
 
     def write_text(self, relative_path: str, content: str) -> dict[str, object]:
         """Write a UTF-8 file and return hashes suitable for an action receipt."""
-        path = self._resolve(relative_path)
+        path = self._resolve(relative_path, "write")
         before_hash = self._sha256(path) if path.is_file() else None
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -155,17 +179,24 @@ class FileTool:
         include_generated: bool = False,
     ) -> list[str]:
         """List files recursively, pruning generated content unless requested."""
-        root = self._resolve(relative_path)
+        root = self._resolve(relative_path, enforce_rules=False)
+        self.permission_rules.check_path(root, "read")
         safe_limit = max(1, min(int(limit), 1000))
         files: list[str] = []
         for directory, names, filenames in os.walk(root, topdown=True):
             relative_parts = Path(directory).relative_to(root).parts
-            names[:] = sorted(
-                name
-                for name in names
-                if not self._is_protected((*relative_parts, name))
-                and (include_generated or not self._is_generated_directory(name))
-            )
+            permitted_names = []
+            for name in sorted(names):
+                if self._is_protected((*relative_parts, name)) or (
+                    not include_generated and self._is_generated_directory(name)
+                ):
+                    continue
+                try:
+                    self.permission_rules.check_path(Path(directory, name), "read")
+                except PermissionError:
+                    continue
+                permitted_names.append(name)
+            names[:] = permitted_names
             for filename in sorted(filenames):
                 if not include_generated and Path(filename).suffix.casefold() in (
                     self._GENERATED_SUFFIXES
@@ -186,7 +217,7 @@ class FileTool:
 
     def delete_path(self, path: str, recursive: bool = False) -> dict[str, object]:
         """Delete one exact authorized file or directory."""
-        target = self._resolve(path)
+        target = self._resolve(path, "delete")
         if target in self.allowed_roots or target == self.workspace:
             raise ValueError("An authorized root or workspace cannot be deleted")
         if not target.exists():

@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 
+from core.execution_intent import analyze_execution_intent
 from core.routing.models import RouteDecision, TaskType
 
 DEFAULT_KEYWORDS: dict[TaskType, tuple[str, ...]] = {
@@ -108,7 +109,6 @@ FOLLOW_UP_MARKERS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-
 @dataclass(frozen=True, slots=True)
 class FollowUpPolicy:
     """Locale profiles plus caller-owned markers used to recognize follow-ups."""
@@ -154,8 +154,31 @@ class AgentRouter:
         self.agent_map = agent_map or self._agent_map
         self.follow_up_policy = follow_up_policy or FollowUpPolicy()
 
+    def action_intent_route(self, request: str) -> RouteDecision | None:
+        """Force operational changes and capability diagnostics to Work Agent."""
+        signals = analyze_execution_intent(request)
+        if signals.capability_diagnostic:
+            return RouteDecision(
+                "coding",
+                self.agent_map["coding"],
+                "动作意图护栏：检查执行能力或权限",
+            )
+        if signals.operational_route:
+            return RouteDecision(
+                "coding",
+                self.agent_map["coding"],
+                (
+                    "动作意图护栏："
+                    f"{signals.matched_write_marker} {signals.matched_target}"
+                ),
+            )
+        return None
+
     def route(self, request: str) -> RouteDecision:
         """Classify a request using transparent keyword scoring."""
+        action_route = self.action_intent_route(request)
+        if action_route is not None:
+            return action_route
         normalized = request.casefold()
         scores = {
             task_type: sum(keyword.casefold() in normalized for keyword in keywords)

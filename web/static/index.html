@@ -6,9 +6,9 @@
     <meta name="referrer" content="no-referrer">
     <meta name="theme-color" content="#11120f">
     <title>Bigbox AI Agent</title>
-    <link rel="stylesheet" href="/static/styles.css">
-    <link rel="stylesheet" href="/static/usage.css">
-    <script src="/static/app.js?v=0.7.0" defer></script>
+    <link rel="stylesheet" href="/static/styles.css?v=0.8.16">
+    <link rel="stylesheet" href="/static/usage.css?v=0.8.16">
+    <script src="/static/app.js?v=0.8.16" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -18,6 +18,9 @@
       </a>
       <div class="workspace-name"><span>黄枫谷</span><b>/</b><strong>知知洞府</strong></div>
       <div class="top-actions">
+        <button id="notification-center-open" class="notification-center-open" type="button" aria-label="查看自动任务通知">
+          <span>通知</span><b id="notification-count" hidden>0</b>
+        </button>
         <span class="connection"><i></i><span id="provider">连接中</span></span>
       </div>
     </header>
@@ -39,10 +42,14 @@
           <span>⌕</span>
           <input id="session-search" type="search" placeholder="搜索任务">
         </label>
-        <div class="sidebar-title"><span>项目与会话</span><button id="refresh-history" type="button">刷新</button></div>
+        <div class="sidebar-title"><span>项目与会话</span><span class="sidebar-title-actions">
+          <button id="archived-tasks-toggle" type="button" aria-label="显示已归档任务" aria-pressed="false">归档</button>
+          <button id="refresh-history" type="button">刷新</button>
+        </span></div>
         <nav id="history-list" class="history-list" aria-label="历史任务">
           <p class="empty-state">正在读取…</p>
         </nav>
+        <button id="history-load-more" class="history-load-more" type="button" hidden>加载更多任务</button>
         <footer class="sidebar-footer">
           <div><span>记忆</span><strong id="memory">—</strong></div>
           <div><span>版本</span><strong id="version">—</strong></div>
@@ -77,13 +84,39 @@
           </div>
         </section>
 
+        <section id="goal-progress" class="goal-progress" aria-live="polite" hidden>
+          <span class="goal-progress-mark">◎</span>
+          <div><small id="goal-status">长期目标</small><strong id="goal-objective"></strong></div>
+          <div class="goal-progress-actions">
+            <button id="goal-pause-resume" type="button">暂停</button>
+            <button id="goal-edit" type="button">编辑</button>
+            <button id="goal-handoff-export" type="button">移交</button>
+            <button id="goal-clear" type="button">清除</button>
+          </div>
+        </section>
+
+        <section id="subagent-dag" class="subagent-dag" aria-live="polite" hidden>
+          <small>子 Agent 依赖图</small>
+          <ul id="subagent-dag-nodes" class="subagent-dag-nodes"></ul>
+          <small>兄弟消息时间线</small>
+          <ul id="subagent-timeline" class="subagent-timeline"></ul>
+        </section>
+
         <form id="command-form" class="composer">
+          <div id="quote-preview" class="quote-preview" hidden>
+            <span><strong>引用</strong><span id="quote-preview-text" class="quote-preview-text"></span></span>
+            <button id="quote-preview-close" type="button" aria-label="取消引用">×</button>
+          </div>
           <div id="attachment-rail" class="attachment-rail" hidden></div>
           <textarea id="command" name="command" rows="2" maxlength="20000"
-            placeholder="给 Bigbox 一个任务…（Ctrl + Enter 执行）"></textarea>
+            placeholder="给 Bigbox 一个任务；输入 /goal 开始长期目标（Ctrl + Enter 执行）"></textarea>
           <div class="composer-row">
             <div class="composer-tools">
               <button id="attach-button" class="attach-button" type="button" aria-label="添加附件">＋ 附件</button>
+              <button id="goal-handoff-import" class="attach-button" type="button">导入目标</button>
+              <input id="goal-handoff-input" type="file" accept="application/json,.json" hidden>
+              <button id="collaboration-mode" class="collaboration-mode" type="button"
+                data-mode="build" aria-pressed="false" aria-label="切换 Plan 或 Build 模式">Build · 可执行</button>
               <input id="attachment-input" type="file" multiple hidden
                 accept="image/*,video/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json,.yaml,.yml">
               <span>图片 · PDF · Office · 视频</span>
@@ -270,6 +303,8 @@
             <div><dt>总调用</dt><dd id="usage-total">0</dd></div>
           </dl>
           <div id="usage-provider-cards" class="usage-provider-cards"></div>
+          <div id="usage-window-stats" class="usage-window-stats"></div>
+          <div id="usage-suggestions" class="usage-suggestions"></div>
           <small class="usage-note">记录调用、耗时和模型返回的 Token；不保存提示词和密钥。</small>
         </section>
       </aside>
@@ -282,10 +317,13 @@
       </div>
       <nav class="config-nav" aria-label="配置分类">
         <button class="active" data-config-tab="models" type="button"><i>灵</i><span>灵根功法<small>模型</small></span></button>
+        <button data-config-tab="memory" type="button"><i>忆</i><span>忆海管理<small>Memory</small></span></button>
         <button data-config-tab="agents" type="button"><i>府</i><span>洞府分身<small>Agents</small></span></button>
         <button data-config-tab="permissions" type="button"><i>令</i><span>仙府令牌<small>权限</small></span></button>
         <button data-config-tab="skills" type="button"><i>经</i><span>藏经阁<small>Skills</small></span></button>
+        <button data-config-tab="plugins" type="button"><i>匣</i><span>插件匣<small>Plugins</small></span></button>
         <button data-config-tab="mcp" type="button"><i>阵</i><span>传送法阵<small>MCP</small></span></button>
+        <button data-config-tab="automations" type="button"><i>时</i><span>定时历练<small>Scheduled</small></span></button>
         <button data-config-tab="integrations" type="button"><i>器</i><span>百宝囊<small>集成</small></span></button>
       </nav>
       <form id="model-form" class="model-form config-pane active" data-config-pane="models">
@@ -296,6 +334,12 @@
           <option value="openai">OpenAI</option><option value="local">Local Planner</option>
         </select></label>
         <label id="model-id-field"><span>Model ID</span><input id="model-id" name="model" maxlength="200" required></label>
+        <label id="decision-model-field"><span>Fast / Decision model</span><input id="decision-model-id" name="decision_model" maxlength="200" required><small>短对话、会话总结、路由与计划使用；Goal 和高风险任务自动锁定主模型</small></label>
+        <label id="model-routing-field"><span>任务模型策略</span><select id="model-routing-mode" name="routing_mode">
+          <option value="quality">质量优先</option><option value="balanced">平衡（推荐）</option><option value="performance">性能优先</option>
+        </select><small>编码、写操作、Goal、重试和长上下文不会降级到快速模型</small></label>
+        <label id="model-long-context-field"><span>长上下文阈值</span><input id="model-long-context-ratio" name="long_context_ratio"
+          type="number" min="0.1" max="1" step="0.05"><small>上下文占用超过该比例即锁定主模型（0.1-1.0）</small></label>
         <label id="reasoning-field"><span>Reasoning effort</span><select id="reasoning-effort" name="reasoning_effort">
           <option value="low">Low</option><option value="medium">Medium</option><option value="xhigh">XHigh</option>
         </select></label>
@@ -305,9 +349,46 @@
           autocomplete="new-password" placeholder="留空则保留现有 Key"><small id="key-status">Key 状态加载中</small></label>
         <div class="security-note"><strong>本机密钥</strong><p>Key 仅写入本机 .env，读取接口不会返回原文。<br>
           <span id="model-runtime-status">Runtime 状态读取中</span></p></div>
+        <section class="model-diagnostics" aria-live="polite">
+          <div><span>配置 / 实际</span><strong id="model-provider-path">读取中</strong></div>
+          <div><span>主模型 / 快速模型</span><strong id="model-effective-path">读取中</strong></div>
+          <div><span>任务路由策略</span><strong id="model-routing-status">读取中</strong></div>
+          <div><span>选择原因</span><strong id="model-resolution-reason">读取中</strong></div>
+          <div><span>主模型探测</span><strong id="model-primary-probe-status">尚未探测</strong></div>
+          <div><span>决策模型探测</span><strong id="model-decision-probe-status">尚未探测</strong></div>
+        </section>
+        <section class="provider-circuit-panel" aria-live="polite">
+          <div class="config-divider"><span>故障隔离</span></div>
+          <div id="provider-circuit-list"><p class="empty-realm">正在读取 Provider 健康状态…</p></div>
+        </section>
+        <button class="probe-model" id="probe-model" type="button">检测两条模型链路</button>
+        <small class="probe-note">仅点击时分别发起一次极小请求；决策模型会同时验证结构化输出。状态页本身不会联网或消耗 Token。</small>
         <button class="save-model" id="save-model" type="submit">保存并热切换</button>
         <p id="model-feedback" class="model-feedback" aria-live="polite"></p>
       </form>
+      <section class="config-pane" data-config-pane="memory">
+        <header class="realm-heading"><span>忆海管理</span><h3>长期记忆与知识</h3><p>查看实际进入上下文的本机记忆，按项目识别来源，并显式遗忘或恢复。</p></header>
+        <div class="profile-heading"><strong>用户画像</strong><small id="profile-revision">Revision 0</small></div>
+        <form id="profile-field-form" class="profile-field-form">
+          <input id="profile-field-name" maxlength="80" placeholder="字段名，例如：称呼、城市、表达偏好" required>
+          <select id="profile-field-type"><option value="string">文字</option><option value="number">数字</option><option value="boolean">是 / 否</option><option value="object">JSON 对象</option><option value="array">JSON 列表</option><option value="null">空值</option></select>
+          <textarea id="profile-field-value" rows="3" placeholder="字段值"></textarea>
+          <div><button type="submit">保存字段</button><button id="profile-field-cancel" type="button">取消编辑</button></div>
+        </form>
+        <div id="profile-field-list" class="memory-list"><p class="empty-realm">正在读取用户画像…</p></div>
+        <details class="profile-events"><summary>画像变更记录</summary><div id="profile-event-list"></div></details>
+        <div class="config-divider"><span>会话长期记忆</span></div>
+        <div class="memory-toolbar">
+          <input id="memory-search" type="search" placeholder="搜索记忆内容">
+          <select id="memory-status"><option value="active">正在使用</option><option value="forgotten">已遗忘</option><option value="all">全部</option></select>
+          <button id="memory-refresh" type="button">刷新</button>
+        </div>
+        <div class="security-note"><strong>可审计遗忘</strong><p>遗忘会立即停止本地召回，但保留追加式审计记录；MemPalace 是派生侧车，界面会如实标注其擦除能力。</p></div>
+        <div id="memory-list" class="memory-list"><p class="empty-realm">正在读取忆海…</p></div>
+        <div class="config-divider"><span>整理过的知识</span></div>
+        <div id="knowledge-list" class="memory-list"><p class="empty-realm">正在读取知识…</p></div>
+        <p id="memory-feedback" class="model-feedback" aria-live="polite"></p>
+      </section>
       <section class="config-pane" data-config-pane="agents">
         <header class="realm-heading"><span>洞府分身</span><h3>Agent 调度阵列</h3><p>知知负责交流和调度，专业分身处理明确任务。</p></header>
         <div class="agent-realm-grid">
@@ -316,15 +397,23 @@
           <article><i>工</i><div><strong>Work Agent</strong><span>代码、自动化与工具执行</span></div><b>炼器峰</b></article>
           <article><i>创</i><div><strong>Creative Agent</strong><span>文章、文案、故事与创意方案</span></div><b>妙音峰</b></article>
         </div>
+        <div class="config-divider"><span>能力健康与权限边界</span></div>
+        <div id="capability-health" class="capability-health"><p class="empty-realm">正在核验能力…</p></div>
         <div class="security-note"><strong>调度规则</strong><p>只根据最新用户消息路由；明确跟进时最多继承最近一条用户意图。</p></div>
       </section>
       <section class="config-pane" data-config-pane="permissions">
         <header class="realm-heading"><span>仙府令牌</span><h3>本机权限与授权申请</h3><p>控制知知可以进入哪些目录、可以执行哪类命令。</p></header>
+        <div id="admin-permission-policy" class="security-note managed-policy"><strong>管理员边界</strong><p>未配置部署级限制。</p></div>
+        <div id="org-permission-policy" class="security-note managed-policy"><strong>组织策略</strong><p>未接入组织策略分发。</p></div>
         <form id="permission-form" class="permission-form">
           <div class="permission-card">
             <div><strong>知知直接执行</strong><p>允许主 Agent直接使用文件和命令工具，不必每次转交 Work Agent。</p></div>
             <label class="switch"><input id="permission-manager" type="checkbox"><i></i></label>
           </div>
+          <label><span>代码任务执行者</span><select id="permission-execution-owner">
+            <option value="manager">知知 · 主 Agent 直接完成</option>
+            <option value="work">Work Agent · 专业分身完成</option>
+          </select><small>只决定谁执行；实际读写和命令仍由本轮 ToolGrant、Plan/Build 与审批控制。</small></label>
           <label><span>命令权限</span><select id="permission-command-mode">
             <option value="off">关闭 · 禁止执行本机命令</option>
             <option value="controlled">受控 · 测试、检查和只读 Git</option>
@@ -338,6 +427,24 @@
             <button type="button" data-permission-preset="documents">＋ 文档</button>
             <button type="button" data-permission-preset="workspace">＋ 当前工作区</button>
           </div>
+          <div class="config-divider"><span>目录与命令细则</span></div>
+          <label><span>禁止访问的路径（每行一个，相对授权目录）</span>
+            <textarea id="permission-denied-paths" rows="4" placeholder="private/**&#10;customer-data/**"></textarea>
+            <small>匹配的文件和子目录不能读取、修改、删除或执行。</small>
+          </label>
+          <label><span>只读路径（每行一个，相对授权目录）</span>
+            <textarea id="permission-read-only-paths" rows="4" placeholder="docs/published/**"></textarea>
+            <small>可以查看，但不能修改、删除或作为命令路径执行。</small>
+          </label>
+          <label><span>允许的命令开头（每行一条，用 | 分开）</span>
+            <textarea id="permission-allowed-commands" rows="4" placeholder="python | -m | pytest&#10;git | status"></textarea>
+            <small>填写路径限制后，只有这里明确列出的命令开头可以运行。</small>
+          </label>
+          <label><span>禁止的命令开头（每行一条，用 | 分开）</span>
+            <textarea id="permission-denied-commands" rows="4" placeholder="git | push&#10;python | dangerous.py"></textarea>
+            <small>禁止规则优先于允许规则。</small>
+          </label>
+          <div class="security-note"><strong>真实边界</strong><p>启用路径细则后，不能逐路径核验的编码委派、MCP 和受管 Git 会停用；不会只靠提示词假装隔离。</p></div>
           <div id="permission-safety-notice" class="permission-safety-notice" hidden>
             <p></p>
             <button id="permission-reset-safe" type="button">恢复安全默认值</button>
@@ -346,6 +453,98 @@
           <button class="save-model" type="submit">颁发仙府令牌</button>
           <p id="permission-feedback" class="model-feedback" aria-live="polite"></p>
         </form>
+        <div class="config-divider"><span>最近权限变更</span></div>
+        <div id="permission-events" class="plugin-events"><p class="empty-realm">暂无记录。</p></div>
+        <div class="config-divider"><span>当前任务临时权限</span></div>
+        <form id="task-permission-form" class="permission-form task-permission-form">
+          <div class="permission-card">
+            <div><strong>只收紧当前任务</strong><p>不会扩大上面的全局权限；任务分叉会复制一份独立规则。</p></div>
+            <b id="task-permission-status">跟随全局</b>
+          </div>
+          <label><span>当前任务可用目录（留空跟随全局，每行一个）</span>
+            <textarea id="task-permission-roots" rows="4" placeholder="从全局已授权目录中选择更小范围"></textarea>
+          </label>
+          <label><span>当前任务禁止路径</span>
+            <textarea id="task-permission-denied-paths" rows="3" placeholder="private/**"></textarea>
+          </label>
+          <label><span>当前任务只读路径</span>
+            <textarea id="task-permission-read-only-paths" rows="3" placeholder="docs/published/**"></textarea>
+          </label>
+          <label><span>当前任务允许的命令开头（用 | 分开）</span>
+            <textarea id="task-permission-allowed-commands" rows="3" placeholder="python | -m | pytest"></textarea>
+          </label>
+          <label><span>当前任务禁止的命令开头（用 | 分开）</span>
+            <textarea id="task-permission-denied-commands" rows="3" placeholder="git | push"></textarea>
+          </label>
+          <div class="security-note"><strong>合并顺序</strong><p>全局权限 → 当前任务规则 → 本轮意图 → Plan/Build → 操作审批；任意一层拒绝都会停止操作。</p></div>
+          <div class="mcp-form-actions task-permission-actions">
+            <button id="task-permission-clear" type="button">清除临时规则</button>
+            <button type="submit">保存到当前任务</button>
+          </div>
+          <p id="task-permission-feedback" class="model-feedback" aria-live="polite"></p>
+        </form>
+        <div class="config-divider"><span>任务权限模板</span></div>
+        <div class="permission-template-panel">
+          <label for="permission-template-name"><span>模板名称</span><input id="permission-template-name" maxlength="80" placeholder="例如：只读文档检查"></label>
+          <button id="permission-template-save" type="button">保存当前规则为模板</button>
+          <label for="permission-template-select"><span>已有模板</span><select id="permission-template-select"><option value="">暂无模板</option></select></label>
+          <div class="mcp-form-actions">
+            <button id="permission-template-delete" type="button">删除模板</button>
+            <button id="permission-template-apply" type="button">应用到当前任务</button>
+          </div>
+          <p id="permission-template-feedback" class="model-feedback" aria-live="polite"></p>
+          <small>模板只复制目录和命令收紧规则，不保存模式、审批结果、单次例外或工具参数。</small>
+        </div>
+        <div class="config-divider"><span>规则试算</span></div>
+        <form id="task-permission-simulator" class="permission-simulator">
+          <p>只检查当前保存的全局与任务规则，不会读取、修改、删除文件，也不会执行命令。</p>
+          <label for="permission-simulator-tool"><span>准备检查的操作</span><select id="permission-simulator-tool">
+            <option value="read_workspace_file">读取文件</option>
+            <option value="list_workspace_files">查看目录</option>
+            <option value="write_workspace_file">修改文件</option>
+            <option value="delete_workspace_path">删除文件或目录</option>
+            <option value="run_project_command">执行命令</option>
+          </select></label>
+          <label id="permission-simulator-path-row" for="permission-simulator-path"><span>文件或目录路径</span>
+            <input id="permission-simulator-path" maxlength="1000" placeholder="例如 private/data.txt">
+          </label>
+          <div id="permission-simulator-command-fields" class="permission-simulator-command" hidden>
+            <label for="permission-simulator-program"><span>程序</span><input id="permission-simulator-program" maxlength="500" placeholder="例如 python"></label>
+            <label for="permission-simulator-arguments"><span>参数（每行一个）</span><textarea id="permission-simulator-arguments" rows="4" placeholder="-m&#10;pytest&#10;tests"></textarea></label>
+            <label for="permission-simulator-cwd"><span>运行目录（留空使用当前工作区）</span><input id="permission-simulator-cwd" maxlength="1000"></label>
+          </div>
+          <button type="submit">试算规则</button>
+          <div id="permission-simulator-result" class="permission-simulator-result" aria-live="polite">尚未试算。</div>
+          <small>实际运行仍要经过本轮意图、Plan/Build、工具内置保护、操作审批和动作账本。</small>
+        </form>
+        <div class="config-divider"><span>当前任务权限命中</span></div>
+        <div class="permission-history-toolbar">
+          <label for="permission-history-scope"><span>范围</span><select id="permission-history-scope"><option value="">全部</option><option value="task">当前任务</option><option value="global">全局</option></select></label>
+          <label for="permission-history-outcome"><span>结果</span><select id="permission-history-outcome"><option value="">全部</option><option value="blocked">已拦截</option><option value="exception_approved">单次允许</option><option value="exception_denied">例外被拒绝</option><option value="exception_timeout">例外已超时</option><option value="exception_cancelled">例外已取消</option></select></label>
+          <label for="permission-history-code"><span>规则</span><select id="permission-history-code"><option value="">全部</option><option value="path_denied">禁止路径</option><option value="path_read_only">只读路径</option><option value="path_outside_roots">目录范围外</option><option value="command_denied">禁止命令</option><option value="command_not_allowed">命令不在清单</option><option value="command_allowlist_required">命令缺少清单</option><option value="permission_policy_invalid">配置异常</option></select></label>
+          <label for="permission-history-tool"><span>工具</span><select id="permission-history-tool"><option value="">全部</option><option value="read_workspace_file">读取文件</option><option value="list_workspace_files">查看目录</option><option value="write_workspace_file">修改文件</option><option value="delete_workspace_path">删除路径</option><option value="run_project_command">执行命令</option></select></label>
+          <button id="permission-history-refresh" type="button">筛选记录</button>
+        </div>
+        <div id="permission-history-list" class="permission-history-list"><p class="empty-realm">暂无权限命中。</p></div>
+        <div class="config-divider"><span>浏览器与桌面驱动</span></div>
+        <div class="interaction-driver-panel">
+          <div id="computer-use-status" class="security-note"><strong>桌面控制（Computer Use）</strong><p>正在读取状态…</p></div>
+          <div id="interaction-driver-list" class="interaction-driver-list"><p class="empty-realm">正在盘点驱动…</p></div>
+          <form id="interaction-driver-install-form" class="permission-form">
+            <div class="permission-card">
+              <div><strong>显式安装</strong><p>只从受信目录安装固定版本、固定哈希的驱动包；安装不替代任何审批。</p></div>
+            </div>
+            <label><span>驱动</span><select id="interaction-driver-id"></select></label>
+            <label><span>安装包路径（受信目录内）</span><input id="interaction-driver-package" maxlength="2000" placeholder="driver_packages 内的 zip 路径"></label>
+            <label><span>固定版本</span><input id="interaction-driver-version" maxlength="40" placeholder="1.0.0"></label>
+            <label><span>SHA-256</span><input id="interaction-driver-sha256" maxlength="64" placeholder="64 位十六进制"></label>
+            <label class="permission-card"><div><strong>我确认安装该驱动</strong><p>勾选后才会执行安装。</p></div><input id="interaction-driver-confirm" type="checkbox"></label>
+            <button type="submit">安装驱动</button>
+            <p id="interaction-driver-feedback" class="model-feedback" aria-live="polite"></p>
+          </form>
+          <div class="config-divider"><span>持久页面会话</span></div>
+          <div id="interaction-session-list" class="interaction-session-list"><p class="empty-realm">暂无页面会话。</p></div>
+        </div>
       </section>
       <section class="config-pane" data-config-pane="skills">
         <header class="realm-heading"><span>藏经阁</span><h3>Skills 功法管理</h3><p>扫描本机功法，控制它们是否进入 Bigbox 能力清单。</p></header>
@@ -355,6 +554,38 @@
         </div>
         <div id="skill-summary" class="realm-summary">正在感知功法…</div>
         <div id="skill-list" class="skill-grid"></div>
+      </section>
+      <section class="config-pane" data-config-pane="plugins">
+        <header class="realm-heading"><span>插件匣</span><h3>Codex 插件管理</h3><p>识别 Codex 插件清单；只有当前内容指纹经你信任后，插件才能启用。</p></header>
+        <form id="plugin-install-form" class="plugin-install-form">
+          <label><span>本机插件目录</span><input id="plugin-source" required maxlength="2000" placeholder="选择已授权目录中的插件文件夹"></label>
+          <button type="submit">复制到 Bigbox</button>
+        </form>
+        <p id="plugin-feedback" class="model-feedback" aria-live="polite"></p>
+        <details class="plugin-marketplace-panel" open><summary>Codex 插件市场</summary>
+          <p class="realm-note">自动读取项目和个人目录中的 marketplace.json。Git 固定到完整提交，NPM 校验 SHA-512；安装后仍需单独信任并启用。</p>
+          <div id="plugin-marketplace-list" class="plugin-list"><p class="empty-realm">尚未发现插件市场。</p></div>
+        </details>
+        <details class="plugin-publisher-panel"><summary>发布者密钥与轮换</summary>
+          <form id="plugin-publisher-form" class="plugin-install-form">
+            <label><span>发布者名称</span><input id="plugin-publisher-label" required maxlength="120" placeholder="例如 团队发布密钥 2026-Q3"></label>
+            <label><span>Ed25519 公钥（Base64）</span><input id="plugin-publisher-key" required maxlength="200" autocomplete="off"></label>
+            <button type="submit">加入信任根</button>
+          </form>
+          <div id="plugin-publisher-list" class="plugin-events"><p class="empty-realm">暂无发布者密钥。</p></div>
+        </details>
+        <div id="plugin-summary" class="realm-summary">正在核验插件…</div>
+        <div id="plugin-list" class="plugin-list"></div>
+        <details class="plugin-hook-panel" open><summary>生命周期 Hook</summary>
+          <p class="realm-note">同时读取个人、当前项目、管理员和插件 Hook。项目配置与命令定义分别核验；任何一层内容变化都会立即停用并要求重新确认。</p>
+          <div id="project-hook-layer" class="hook-layer-status" hidden><div><strong>当前项目 Hook 配置</strong><p></p></div><button type="button"></button></div>
+          <div id="plugin-hook-summary" class="realm-summary">正在核验 Hook…</div>
+          <div id="plugin-hook-list" class="plugin-list"><p class="empty-realm">尚未发现 Hook。</p></div>
+          <div class="config-divider"><span>最近 Hook 执行记录</span></div>
+          <div id="plugin-hook-events" class="plugin-events"><p class="empty-realm">暂无执行记录。</p></div>
+        </details>
+        <div class="config-divider"><span>最近安全记录</span></div>
+        <div id="plugin-events" class="plugin-events"><p class="empty-realm">暂无记录。</p></div>
       </section>
       <section class="config-pane" data-config-pane="mcp">
         <header class="realm-heading"><span>传送法阵</span><h3>MCP Server 管理</h3><p>添加、编辑、启停、删除并检测外部能力连接。</p></header>
@@ -376,6 +607,46 @@
         </form>
         <div id="mcp-summary" class="realm-summary">正在感知法阵…</div>
         <div id="mcp-list" class="mcp-list"></div>
+      </section>
+      <section class="config-pane automation-pane" data-config-pane="automations">
+        <header class="realm-heading"><span>定时历练</span><h3>自动任务与通知</h3><p>在同一任务上下文中定时运行；自动任务不会绕过权限审批。</p></header>
+        <section class="security-note automation-wake-panel" aria-live="polite">
+          <strong>系统级唤醒</strong>
+          <p id="automation-wake-status">正在检查 Windows 唤醒状态…</p>
+          <button id="automation-wake-toggle" type="button">启用电脑唤醒</button>
+          <small>启用后 Windows 仅在最早任务到期或用户登录时启动短生命周期 worker；任务内容和补跑规则仍只保存在 Bigbox。</small>
+        </section>
+        <form id="automation-form" class="automation-form">
+          <input id="automation-id" type="hidden">
+          <label><span>名称</span><input id="automation-name" maxlength="120" required placeholder="例如 每日项目检查"></label>
+          <label><span>任务内容</span><textarea id="automation-prompt" rows="4" maxlength="20000" required placeholder="写清要完成的结果和检查标准"></textarea></label>
+          <div class="automation-schedule-grid">
+            <label><span>运行方式</span><select id="automation-kind">
+              <option value="daily">每天</option><option value="weekly">每周</option>
+              <option value="interval">固定间隔</option><option value="once">仅一次</option>
+            </select></label>
+            <label id="automation-time-field"><span>时间</span><input id="automation-time" type="time" value="09:00"></label>
+            <label id="automation-weekdays-field" hidden><span>星期（1-7）</span><input id="automation-weekdays" value="1,2,3,4,5"></label>
+            <label id="automation-interval-field" hidden><span>间隔小时</span><input id="automation-interval" type="number" min="1" max="10000" value="24"></label>
+            <label id="automation-once-field" hidden><span>运行日期时间</span><input id="automation-once" type="datetime-local"></label>
+            <label><span>电脑休眠后</span><select id="automation-missed-policy">
+              <option value="coalesce">合并为一次补跑</option>
+              <option value="skip">跳过过期任务</option>
+              <option value="catch_up">按顺序有限补跑</option>
+            </select></label>
+            <label><span>允许延迟（分钟）</span><input id="automation-missed-grace" type="number" min="0" max="10080" value="5"></label>
+            <label id="automation-catch-up-field" hidden><span>最多补跑次数</span><input id="automation-catch-up-limit" type="number" min="1" max="20" value="3"></label>
+          </div>
+          <label class="inline-check"><input id="automation-project" type="checkbox" checked><span>使用当前项目上下文</span></label>
+          <label class="inline-check"><input id="automation-worktree" type="checkbox"><span>在独立 Git worktree 中运行并保留结果供检查</span></label>
+          <label class="inline-check"><input id="automation-archive" type="checkbox"><span>一次性计划最终成功后归档所属任务（手动运行不归档）</span></label>
+          <div class="mcp-form-actions"><button id="automation-cancel" type="button" hidden>取消编辑</button><button type="submit">保存定时任务</button></div>
+          <p id="automation-feedback" class="model-feedback" aria-live="polite"></p>
+        </form>
+        <div class="config-divider"><span>任务列表</span></div>
+        <div id="automation-list" class="automation-list"><p class="empty-realm">正在读取定时任务…</p></div>
+        <div class="config-divider"><span>最近通知</span></div>
+        <div id="notification-list" class="notification-list"><p class="empty-realm">暂无通知。</p></div>
       </section>
       <form id="integration-form" class="model-form integration-form config-pane" data-config-pane="integrations">
         <header class="realm-heading"><span>百宝囊</span><h3>执行器与外部集成</h3><p>管理本地法器、云端服务和自动化入口。</p></header>
@@ -448,16 +719,151 @@
       <p class="project-help">选择项目、当前目录和关键文件。发送时会把准确路径交给知知及执行工具。</p>
       <label class="project-search"><span>⌕</span><input id="project-search" type="search" placeholder="搜索项目或文件"></label>
       <div id="project-list" class="project-list"></div>
+      <div class="project-panel-scroll">
       <div id="project-browser" class="project-browser" hidden>
         <nav id="project-breadcrumbs" class="project-breadcrumbs"></nav>
         <div id="project-tree" class="project-tree"></div>
       </div>
+      <section id="project-profile" class="project-profile" hidden>
+        <header><div><strong>项目默认协作模式</strong><small id="project-profile-summary">读取中…</small></div></header>
+        <div class="project-profile-controls">
+          <select id="project-default-mode" aria-label="项目默认协作模式">
+            <option value="">跟随系统（Build）</option>
+            <option value="plan">Plan · 默认只读规划</option>
+            <option value="build">Build · 默认按意图执行</option>
+          </select>
+          <button id="project-profile-save" type="button">保存项目默认值</button>
+        </div>
+        <p id="project-profile-feedback" aria-live="polite"></p>
+        <div class="project-rule-heading"><strong>当前目录实际生效规则</strong><small>后出现的规则优先</small></div>
+        <div id="project-rule-list" class="project-rule-list"></div>
+        <section id="project-rule-editor" class="project-rule-editor">
+          <header><div><strong>项目规则编辑器</strong><small id="project-rule-editor-path">当前目录</small></div></header>
+          <div class="project-rule-editor-controls">
+            <select id="project-rule-filename" aria-label="规则文件名">
+              <option value="AGENTS.md">AGENTS.md</option>
+              <option value="AGENTS.override.md">AGENTS.override.md</option>
+            </select>
+            <button id="project-rule-load" type="button">读取当前目录</button>
+          </div>
+          <textarea id="project-rule-content" rows="8" maxlength="32768" placeholder="写入对当前目录及子目录生效的项目规则"></textarea>
+          <div class="project-rule-editor-actions">
+            <button id="project-rule-preview" type="button">预览 diff</button>
+            <button id="project-rule-apply" type="button" disabled>确认并写入</button>
+          </div>
+          <pre id="project-rule-diff">修改前必须先预览 diff。</pre>
+          <p id="project-rule-feedback" aria-live="polite"></p>
+          <details class="project-rule-history"><summary>本机版本历史</summary><div class="project-rule-history-head"><small>恢复材料，不影响当前规则</small><button id="project-rule-history-clear" type="button">清空历史</button></div><div id="project-rule-history-list"></div></details>
+        </section>
+      </section>
+      <section id="worktree-delivery" class="worktree-delivery" hidden>
+        <header><div><strong>隔离副本交付</strong><small id="worktree-git-summary">正在读取 Git 状态…</small></div><button id="worktree-git-refresh" type="button">刷新</button></header>
+        <details class="worktree-pr-batch"><summary>批量 Review 交付中心</summary>
+          <div class="worktree-pr-batch-controls">
+            <button id="worktree-pr-batch-refresh" type="button">扫描受管 PR</button>
+            <div id="worktree-pr-batch-list"><p class="empty-realm">尚未扫描受管 PR。</p></div>
+            <label><span>批量请求评审人</span><input id="worktree-pr-batch-reviewers" maxlength="2000" placeholder="alice, org/team"></label>
+            <label><span>批量添加标签</span><input id="worktree-pr-batch-labels" maxlength="2000" placeholder="ready, release"></label>
+            <label><span>批量移除标签</span><input id="worktree-pr-batch-remove-labels" maxlength="2000" placeholder="waiting"></label>
+            <label><span>批量设置里程碑</span><input id="worktree-pr-batch-milestone" maxlength="200" placeholder="留空则不修改"></label>
+            <button id="worktree-pr-batch-apply" type="button" disabled>确认批量修改</button>
+            <p id="worktree-pr-batch-feedback" aria-live="polite"></p>
+            <div class="config-divider"><span>原生 Stack 编排</span></div>
+            <button id="worktree-pr-stack-plan" type="button" disabled>预览整栈顺序</button>
+            <div id="worktree-pr-stack-list"><p class="empty-realm">先扫描并选择属于同一 stack 的全部 PR。</p></div>
+            <label><span>整栈更新方式</span><select id="worktree-pr-stack-method"><option value="merge">逐层 merge 目标分支</option><option value="rebase">逐层 rebase</option></select></label>
+            <button id="worktree-pr-stack-conflicts" type="button" disabled>冲突预览（本地 git 判定）</button>
+            <button id="worktree-pr-stack-refresh" type="button" disabled>确认自底向上更新</button>
+            <p id="worktree-pr-stack-feedback" aria-live="polite"></p>
+          </div>
+        </details>
+        <div id="worktree-git-files" class="worktree-git-files"></div>
+        <details><summary>查看实际 diff</summary><pre id="worktree-git-diff">暂无变更</pre></details>
+        <div class="worktree-git-actions">
+          <button id="worktree-stage" type="button">暂存所选</button>
+          <button id="worktree-unstage" type="button">取消暂存</button>
+        </div>
+        <label><span>提交说明</span><input id="worktree-commit-message" maxlength="4000" placeholder="概括这次修改"></label>
+        <div class="worktree-git-actions">
+          <button id="worktree-commit" type="button">创建提交</button>
+          <button id="worktree-push" type="button">推送分支</button>
+        </div>
+        <div class="worktree-pr-fields">
+          <label><span>PR 目标仓库 remote</span><input id="worktree-pr-base-remote" maxlength="100" value="origin" placeholder="origin 或 upstream"></label>
+          <label><span>fork head remote</span><input id="worktree-pr-head-remote" maxlength="100" placeholder="同仓库留空；fork 常用 origin"></label>
+          <label><span>PR 标题</span><input id="worktree-pr-title" maxlength="250"></label>
+          <label><span>目标分支</span><input id="worktree-pr-base" maxlength="200" value="main"></label>
+          <label><span>PR 说明</span><textarea id="worktree-pr-body" rows="3" maxlength="20000"></textarea></label>
+          <label class="inline-check"><input id="worktree-pr-draft" type="checkbox" checked><span>先创建草稿 PR</span></label>
+          <button id="worktree-pr-create" type="button">创建 Pull Request</button>
+        </div>
+        <section id="worktree-pr-review" class="worktree-pr-review" hidden>
+          <header><div><strong id="worktree-pr-summary">Pull Request</strong><small id="worktree-pr-state">读取中…</small></div><button id="worktree-pr-refresh" type="button">刷新评审</button></header>
+          <div id="worktree-pr-checks" class="worktree-pr-checks"></div>
+          <details><summary>检查恢复指引（区分 Actions 与第三方）</summary>
+            <button id="worktree-pr-check-recovery" type="button">读取失败检查的恢复指引</button>
+            <div id="worktree-pr-check-recovery-list" class="worktree-pr-checks"></div>
+          </details>
+          <details id="worktree-pr-conflict-panel"><summary>冲突修复副本</summary>
+            <div class="worktree-git-actions">
+              <button id="worktree-pr-conflict-open" type="button">打开/复用冲突修复副本</button>
+              <button id="worktree-pr-conflict-resolve" type="button" disabled>验证并推送解决结果</button>
+            </div>
+            <div id="worktree-pr-conflicts" class="worktree-pr-threads"><p class="empty-realm">尚未打开冲突修复副本。</p></div>
+          </details>
+          <details id="worktree-pr-merge-group-panel" hidden><summary>合并组运行态</summary><div id="worktree-pr-merge-group" class="worktree-pr-merge-group"></div></details>
+          <div id="worktree-pr-collaboration-summary" class="worktree-pr-collaboration-summary"></div>
+          <details><summary>评审摘要与普通讨论</summary><div id="worktree-pr-conversation" class="worktree-pr-conversation"></div></details>
+          <details open><summary>代码 Review Threads</summary><div id="worktree-pr-threads" class="worktree-pr-threads"></div></details>
+          <details><summary>变更文件查看状态</summary><div id="worktree-pr-files" class="worktree-pr-files"></div></details>
+          <details class="worktree-pr-collaboration"><summary>管理评审协作</summary>
+            <div class="worktree-pr-collaboration-fields">
+              <label><span>请求评审人</span><input id="worktree-pr-add-reviewers" maxlength="2000" placeholder="alice, org/team"></label>
+              <label><span>撤销评审人</span><input id="worktree-pr-remove-reviewers" maxlength="2000" placeholder="bob"></label>
+              <label><span>添加标签</span><input id="worktree-pr-add-labels" maxlength="2000" placeholder="ready, release"></label>
+              <label><span>移除标签</span><input id="worktree-pr-remove-labels" maxlength="2000" placeholder="waiting"></label>
+              <label><span>设置里程碑</span><input id="worktree-pr-milestone" maxlength="200" placeholder="留空则不修改"></label>
+              <label class="inline-check"><input id="worktree-pr-clear-milestone" type="checkbox"><span>清除当前里程碑</span></label>
+              <button id="worktree-pr-collaboration-update" type="button">确认协作修改</button>
+            </div>
+          </details>
+          <div class="worktree-git-actions">
+            <button id="worktree-pr-update" type="button">更新 PR 信息</button>
+            <select id="worktree-pr-branch-update-method" aria-label="PR head 更新方式"><option value="merge">合并目标分支到 head</option><option value="rebase">Rebase head</option></select>
+            <button id="worktree-pr-branch-update" type="button">更新 head 分支</button>
+            <select id="worktree-pr-queue-priority" aria-label="合并队列优先级"><option value="normal">普通队列顺序</option><option value="front">移到队首</option></select>
+            <button id="worktree-pr-queue" type="button">加入合并队列</button>
+            <button id="worktree-pr-dequeue" type="button">退出合并队列</button>
+            <select id="worktree-pr-merge-method" aria-label="PR 合并方式"><option value="squash">Squash</option><option value="merge">Merge commit</option><option value="rebase">Rebase</option></select>
+            <label class="inline-check"><input id="worktree-pr-delete-branch" type="checkbox"><span>合并后删除远端分支</span></label>
+            <button id="worktree-pr-merge" type="button">安全合并</button>
+          </div>
+        </section>
+        <p id="worktree-git-feedback" aria-live="polite"></p>
+      </section>
+      </div>
       <footer>
         <div id="project-selection-summary">尚未选择项目</div>
         <button id="project-clear" type="button">清除</button>
+        <button id="project-worktree-create" type="button">创建隔离副本</button>
+        <button id="project-worktree-remove" type="button" hidden>清理隔离副本</button>
         <button id="project-confirm" type="button">确认上下文</button>
       </footer>
     </section>
+
+    <dialog id="goal-binding-dialog" class="goal-binding-dialog">
+      <header><div><small>跨电脑目标接力</small><h2>选择本机项目</h2></div></header>
+      <p>源电脑的目录不能直接使用。请选择与接力项目对应的本机 checkout；系统不会自动猜选。</p>
+      <div id="goal-binding-candidates" class="goal-binding-candidates"></div>
+      <footer><button id="goal-binding-cancel" type="button">取消导入</button></footer>
+    </dialog>
+
+    <dialog id="task-project-move-dialog" class="goal-binding-dialog task-project-move-dialog">
+      <header><div><small>任务项目迁移</small><h2>选择目标项目</h2></div></header>
+      <p>迁移会保留对话与任务资料，但会切换到 Plan，并清空临时权限、已选文件和工作树别名。运行中任务、未完成目标、自动化或工作树必须先处理。</p>
+      <div id="task-project-move-candidates" class="goal-binding-candidates"></div>
+      <footer><button id="task-project-move-cancel" type="button">取消迁移</button></footer>
+    </dialog>
 
     <div id="panel-backdrop" class="panel-backdrop"></div>
   </body>

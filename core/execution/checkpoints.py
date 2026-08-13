@@ -64,6 +64,22 @@ class CheckpointRuntime:
                 )
                 """
             )
+            now = datetime.now(UTC).isoformat()
+            await connection.execute(
+                """
+                UPDATE bigbox_runs
+                SET status = CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM checkpoints
+                        WHERE checkpoints.thread_id = bigbox_runs.checkpoint_thread_id
+                    ) THEN 'recoverable'
+                    ELSE 'failed'
+                END,
+                updated_at = ?
+                WHERE status = 'running'
+                """,
+                (now,),
+            )
             await connection.commit()
             self._connection = connection
             self._saver = saver
@@ -148,6 +164,41 @@ class CheckpointRuntime:
         await cursor.close()
         return await self.get_status(row[0]) if row else None
 
+    async def conversation_has_open_run(self, conversation_thread_id: str) -> bool:
+        """Whether a task has a running or recoverable checkpointed run."""
+        if not self.enabled:
+            return False
+        await self.start()
+        assert self._connection is not None
+        cursor = await self._connection.execute(
+            "SELECT 1 FROM bigbox_runs "
+            "WHERE conversation_thread_id = ? AND status IN ('running', 'recoverable') "
+            "LIMIT 1",
+            (conversation_thread_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        return row is not None
+
+    async def latest_open_run(self, conversation_thread_id: str) -> dict[str, Any] | None:
+        """Return path-free metadata for the newest running/recoverable boundary."""
+        if not self.enabled:
+            return None
+        await self.start()
+        assert self._connection is not None
+        cursor = await self._connection.execute(
+            "SELECT status, last_node, updated_at FROM bigbox_runs "
+            "WHERE conversation_thread_id = ? "
+            "AND status IN ('running', 'recoverable') "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (conversation_thread_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is None:
+            return None
+        return {"status": row[0], "last_node": row[1], "updated_at": row[2]}
+
     async def has_checkpoint(self, checkpoint_thread_id: str) -> bool:
         """Whether at least one durable node-boundary checkpoint exists."""
         saver = await self.start()
@@ -223,6 +274,35 @@ class CheckpointRuntime:
                 "DELETE FROM bigbox_runs WHERE checkpoint_thread_id = ?",
                 (checkpoint_thread_id,),
             )
+        await self._connection.commit()
+        return len(targets)
+
+    async def erase_conversation(self, conversation_thread_id: str) -> int:
+        """Remove all resumable graph state belonging to a deleted task."""
+        if not self.enabled:
+            return 0
+        await self.start()
+        assert self._connection is not None
+        cursor = await self._connection.execute(
+            "SELECT checkpoint_thread_id FROM bigbox_runs "
+            "WHERE conversation_thread_id = ?",
+            (conversation_thread_id,),
+        )
+        targets = [row[0] for row in await cursor.fetchall()]
+        await cursor.close()
+        for checkpoint_thread_id in targets:
+            await self._connection.execute(
+                "DELETE FROM writes WHERE thread_id = ?",
+                (checkpoint_thread_id,),
+            )
+            await self._connection.execute(
+                "DELETE FROM checkpoints WHERE thread_id = ?",
+                (checkpoint_thread_id,),
+            )
+        await self._connection.execute(
+            "DELETE FROM bigbox_runs WHERE conversation_thread_id = ?",
+            (conversation_thread_id,),
+        )
         await self._connection.commit()
         return len(targets)
 

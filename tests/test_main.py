@@ -1,3 +1,4 @@
+import asyncio
 import os
 import subprocess
 import sys
@@ -150,3 +151,144 @@ def test_run_once_reports_auto_denied_high_risk_operation():
 
     assert runtime.kwargs["approval_broker"] is broker
     assert "桌面端批准" in result["approval_notice"]
+
+
+def test_automation_worker_starts_no_polling_workers_and_shuts_down(monkeypatch):
+    events = []
+
+    class Store:
+        def __init__(self, path):
+            events.append(("profiles", path.name))
+
+    class Container:
+        def __init__(self, settings, registry, **kwargs):
+            assert kwargs["project_profiles"] is not None
+            assert kwargs["guidance_loader"] is not None
+            self.automation_scheduler = SimpleNamespace(
+                run_due=lambda: async_value(events, 2)
+            )
+            self.goal_continuation_worker = SimpleNamespace(
+                run_due=lambda: async_value(events, 1)
+            )
+
+        async def start(self, *, background_workers=True):
+            events.append(("start", background_workers))
+
+        async def shutdown(self):
+            events.append(("shutdown", True))
+
+    async def async_value(target, value):
+        target.append(("run_due", value))
+        return value
+
+    monkeypatch.setattr("core.project_profiles.ProjectProfileStore", Store)
+    monkeypatch.setattr("web.runtime.RuntimeContainer", Container)
+
+    count = asyncio.run(
+        main.run_automation_worker(
+            Settings(
+                _env_file=None,
+                llm_provider="local",
+                memory_backend="local",
+                bigbox_memory_dir=Path("worker-data"),
+            )
+        )
+    )
+
+    assert count == 3
+    assert ("start", False) in events
+    assert ("run_due", 2) in events
+    assert ("run_due", 1) in events
+    assert events[-1] == ("shutdown", True)
+
+
+def _worker_settings(tmp_path):
+    return Settings(
+        _env_file=None,
+        llm_provider="local",
+        memory_backend="local",
+        bigbox_memory_dir=tmp_path,
+    )
+
+
+def test_automation_worker_claims_goal_continuations(monkeypatch, tmp_path):
+    from core.goals import GoalStore
+    from core.graph import AgentGraph
+
+    invoked = []
+
+    async def fake_ainvoke(self, prompt, *, thread_id, incoming_messages,
+                           run_id, approval_broker, **_kwargs):
+        invoked.append((incoming_messages[0], approval_broker.mode))
+        self.goal_store.record_audit(
+            thread_id,
+            run_id=run_id,
+            decision="continue",
+            reason="more work",
+            progress_sha256="worker-round-1",
+            evidence=[],
+            continuation_delay_seconds=60,
+        )
+        return {"final_result": {"status": "incomplete"}}
+
+    class FakeWake:
+        def __init__(self, *_args, **_kwargs):
+            self.reconciled = []
+
+        def reconcile(self, next_wake_at=None):
+            self.reconciled.append(next_wake_at)
+            return {"enabled": False}
+
+    monkeypatch.setattr(AgentGraph, "ainvoke", fake_ainvoke)
+    monkeypatch.setattr("core.automation_wake.WindowsAutomationWake", FakeWake)
+
+    settings = _worker_settings(tmp_path)
+    store = GoalStore(settings.bigbox_memory_dir / "goals.sqlite")
+    store.create("worker-thread", "durable objective", initial_delay_seconds=0)
+    store.close()
+
+    count = asyncio.run(main.run_automation_worker(settings))
+
+    assert count == 1
+    assert invoked[0][0]["goal_continuation"] is True
+    assert invoked[0][0]["goal_id"].startswith("goal_")
+    assert invoked[0][1] == "auto_deny"
+    store = GoalStore(settings.bigbox_memory_dir / "goals.sqlite")
+    current = store.current("worker-thread")
+    store.close()
+    assert current["continuation_status"] == "queued"
+    assert current["continuation_round"] == 1
+
+
+def test_automation_worker_exits_silently_when_desktop_holds_mutex(monkeypatch, tmp_path):
+    import desktop
+
+    monkeypatch.setattr(sys, "argv", ["main.py", "--automation-worker"])
+    monkeypatch.setattr(main, "get_settings", lambda: _worker_settings(tmp_path))
+    monkeypatch.setattr(desktop, "acquire_background_instance", lambda: False)
+
+    def forbidden(_settings):
+        raise AssertionError("worker must not start while desktop owns the mutex")
+
+    monkeypatch.setattr(main, "run_automation_worker", forbidden)
+
+    main.main()  # returns without running due work or touching any window
+
+
+def test_automation_worker_runs_when_mutex_acquired(monkeypatch, tmp_path):
+    import desktop
+
+    ran = []
+    monkeypatch.setattr(sys, "argv", ["main.py", "--automation-worker"])
+    monkeypatch.setattr(main, "get_settings", lambda: _worker_settings(tmp_path))
+    monkeypatch.setattr(desktop, "acquire_background_instance", lambda: True)
+
+    async def fake_worker(_settings):
+        ran.append(True)
+        return 0
+
+    monkeypatch.setattr(main, "run_automation_worker", fake_worker)
+
+    main.main()
+
+    assert ran == [True]

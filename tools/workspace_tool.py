@@ -6,6 +6,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from capabilities.permission_rules import PermissionRules
+
 
 class ProjectCommandTool:
     """Run commands inside authorized directories using a selected permission mode."""
@@ -17,6 +19,7 @@ class ProjectCommandTool:
         *,
         allowed_roots: list[str | Path] | None = None,
         mode: str = "controlled",
+        permission_rules: PermissionRules | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
         self.timeout = timeout
@@ -25,6 +28,7 @@ class ProjectCommandTool:
             for root in (allowed_roots or [self.workspace])
         ]
         self.mode = mode
+        self.permission_rules = permission_rules or PermissionRules(self.allowed_roots)
 
     def run(
         self,
@@ -38,6 +42,7 @@ class ProjectCommandTool:
         cwd = Path(working_directory or self.workspace).expanduser().resolve()
         if not any(cwd == root or root in cwd.parents for root in self.allowed_roots):
             raise PermissionError(f"需要目录权限：{cwd}")
+        self.permission_rules.check_path(cwd, "execute")
         executable = program.casefold()
         secret_markers = (".env", "credential", "secret", "api_key", "apikey")
         if any(
@@ -61,6 +66,7 @@ class ProjectCommandTool:
             command = ["git", *arguments]
         else:
             raise ValueError("Allowed programs: python, git")
+        self.permission_rules.check_command(program, arguments)
         completed = subprocess.run(
             command,
             cwd=cwd,
@@ -122,6 +128,7 @@ class ProjectCommandTool:
             path = (supplied if supplied.is_absolute() else cwd / supplied).resolve()
             if not any(path == root or root in path.parents for root in self.allowed_roots):
                 raise PermissionError(f"Command path requires directory permission: {path}")
+            self.permission_rules.check_path(path, "execute")
 
     @staticmethod
     def _scrubbed_environment() -> dict[str, str]:

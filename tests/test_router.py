@@ -30,6 +30,30 @@ def test_router_defaults_unclassified_input_to_manager():
     assert decision.reason == "普通对话，由知知直接回应"
 
 
+@pytest.mark.parametrize(
+    "input_text",
+    [
+        "按照这篇文章调整一下我们的对话的AI味，还有各种输出文字都要注意",
+        "把最终版替换进 soul.md 并落盘",
+        "更新系统提示词，让以后所有输出遵守这套规则",
+        "接入 MCP 服务",
+    ],
+)
+def test_persistent_behavior_changes_route_to_work_agent(input_text):
+    decision = AgentRouter().route(input_text)
+
+    assert decision.task_type == "coding"
+    assert decision.agent_name == "work_agent"
+    assert decision.reason.startswith("动作意图护栏：")
+
+
+def test_permission_diagnostics_route_to_work_agent():
+    decision = AgentRouter().route("你是主agent，你都没有写权限？")
+
+    assert decision.task_type == "coding"
+    assert decision.agent_name == "work_agent"
+
+
 @pytest.mark.parametrize("input_text", ["写完了吗", "帮我写个备注", "这篇文章看完了吗"])
 def test_broad_writing_words_do_not_trigger_creative_agent(input_text):
     decision = AgentRouter().route(input_text)

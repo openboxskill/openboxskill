@@ -82,6 +82,31 @@ def test_llm_mode_uses_high_confidence_and_derives_agent_in_code(tmp_path):
     assert outcome.effective_mode == "llm"
 
 
+def test_action_intent_guard_overrides_high_confidence_conversation_route(tmp_path):
+    model = FakeDecisionModel(
+        LLMRouteDecision(
+            task_type="conversation",
+            confidence=0.99,
+            reason="用户在讨论表达风格",
+        )
+    )
+
+    outcome = asyncio.run(
+        _router("llm", model, tmp_path).route_with_context(
+            "按照这篇文章调整一下我们的对话的AI味，还有各种输出文字都要注意"
+        )
+    )
+
+    assert outcome.selected.task_type == "coding"
+    assert outcome.selected.agent_name == "work_agent"
+    assert outcome.effective_mode == "rule"
+    assert outcome.fallback_reason == "action_intent_guard"
+    assert outcome.llm is None
+    assert outcome.agreement is None
+    assert model.runnable.calls == 0
+    assert not (tmp_path / "usage.jsonl").exists()
+
+
 def test_llm_mode_falls_back_below_confidence_floor(tmp_path):
     model = FakeDecisionModel(
         LLMRouteDecision(

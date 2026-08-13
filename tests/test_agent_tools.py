@@ -4,10 +4,15 @@ import pytest
 from langchain_core.tools import StructuredTool
 
 from agents.knowledge_agent import KnowledgeAgent
+from capabilities.manager import CapabilityManager
+from capabilities.permission_rules import PermissionRuleDenied, PermissionRules
 from config.settings import Settings
+from core.action_ledger import ActionLedger
+from core.approval import ApprovalBroker
+from core.worktrees import WorktreeManager
 from tools.defaults import build_agent_tools, build_workspace_tools
 from tools.file_tool import FileTool
-from tools.risk import ToolRisk, set_tool_risk
+from tools.risk import ToolRisk, resolve_tool_risk, set_tool_risk
 from tools.workspace_tool import ProjectCommandTool
 
 
@@ -81,6 +86,323 @@ def test_agent_executes_model_tool_call_and_returns_final_answer():
     assert trace["exit_code"] is None
     assert trace["changed_paths"] == []
     assert trace["error"] is None
+
+
+def test_agent_emits_value_free_task_permission_decision_before_tool_execution(
+    tmp_path,
+):
+    executed = False
+    events = []
+
+    class BoundModel:
+        def __init__(self):
+            self.calls = 0
+
+        def invoke(self, messages):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "read-denied",
+                            "name": "read_workspace_file",
+                            "args": {"relative_path": "private/secret.txt"},
+                        }
+                    ],
+                )
+            assert "path_denied" in messages[-1].content
+            return SimpleNamespace(content="已按任务权限拦截。", tool_calls=[])
+
+    class FakeModel:
+        def __init__(self):
+            self.bound = BoundModel()
+
+        def bind_tools(self, _tools):
+            return self.bound
+
+    def read_workspace_file(relative_path: str) -> str:
+        """Read a test file."""
+        nonlocal executed
+        executed = True
+        return relative_path
+
+    tool = set_tool_risk(
+        StructuredTool.from_function(read_workspace_file),
+        ToolRisk("read", "读取测试文件", "never"),
+    )
+    agent = KnowledgeAgent(FakeModel(), "qwen", tools=[tool])
+    agent.permission_workspace = tmp_path
+    agent.permission_roots = [tmp_path]
+
+    result = agent.run(
+        "读取 private/secret.txt",
+        "research",
+        task_permissions={"denied_paths": ["private/**"]},
+        progress_callback=events.append,
+    )
+
+    assert executed is False
+    trace = result["tool_trace"][0]
+    decision = trace["permission_decision"]
+    assert trace["policy_decision"] == "path_denied"
+    assert decision["scope"] == "task"
+    assert decision["rule_sha256"]
+    assert "private/**" not in str(decision)
+    event = next(item for item in events if item["type"] == "permission_decision")
+    assert event["code"] == "path_denied"
+
+
+def test_agent_can_approve_one_exact_task_permission_exception(tmp_path):
+    executed = []
+    events = []
+
+    class Model:
+        def __init__(self):
+            self.calls = 0
+
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, _messages):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "exception-read",
+                            "name": "read_workspace_file",
+                            "args": {"relative_path": "private/data.txt"},
+                        }
+                    ],
+                )
+            return SimpleNamespace(content="已按单次授权读取。", tool_calls=[])
+
+    def read_workspace_file(relative_path: str) -> str:
+        """Read a test file."""
+        executed.append(relative_path)
+        return relative_path
+
+    tool = set_tool_risk(
+        StructuredTool.from_function(read_workspace_file),
+        ToolRisk("read", "读取测试文件", "never"),
+    )
+    broker = ApprovalBroker(timeout_seconds=1)
+
+    def approve(event):
+        events.append(event)
+        if event["type"] == "approval_required":
+            assert event["kind"] == "permission_exception"
+            broker.resolve(event["approval_id"], True)
+
+    agent = KnowledgeAgent(Model(), "qwen", tools=[tool])
+    agent.permission_workspace = tmp_path
+    agent.permission_roots = [tmp_path]
+    result = agent.run(
+        "读取受限文件",
+        "research",
+        run_id="permission-exception-run",
+        approval_broker=broker,
+        task_permissions={"denied_paths": ["private/**"]},
+        progress_callback=approve,
+    )
+
+    trace = result["tool_trace"][0]
+    assert executed == ["private/data.txt"]
+    assert trace["success"] is True
+    assert trace["approval"] == "approved"
+    assert trace["policy_decision"] == "permission_exception_approved"
+    assert trace["permission_exception"]["outcome"] == "exception_approved"
+    assert trace["permission_events"][0]["outcome"] == "exception_approved"
+    assert "private/**" not in str(trace["permission_events"])
+
+
+def test_global_rule_prevents_task_exception_request(tmp_path):
+    executed = False
+    events = []
+
+    class Model:
+        def __init__(self):
+            self.calls = 0
+
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, _messages):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "global-block",
+                            "name": "read_workspace_file",
+                            "args": {"relative_path": "private/data.txt"},
+                        }
+                    ],
+                )
+            return SimpleNamespace(content="全局规则拒绝。", tool_calls=[])
+
+    def read_workspace_file(relative_path: str) -> str:
+        """Read a test file."""
+        nonlocal executed
+        executed = True
+        return relative_path
+
+    tool = set_tool_risk(
+        StructuredTool.from_function(read_workspace_file),
+        ToolRisk("read", "读取测试文件", "never"),
+    )
+    agent = KnowledgeAgent(Model(), "qwen", tools=[tool])
+    agent.permission_workspace = tmp_path
+    agent.permission_roots = [tmp_path]
+    agent.global_permission_policy = {"denied_paths": ["private/**"]}
+    result = agent.run(
+        "读取受限文件",
+        "research",
+        task_permissions={"denied_paths": ["private/**"]},
+        progress_callback=events.append,
+    )
+
+    trace = result["tool_trace"][0]
+    assert executed is False
+    assert trace["permission_decision"]["scope"] == "global"
+    assert [item["scope"] for item in trace["permission_events"]] == [
+        "task",
+        "global",
+    ]
+    assert not any(event["type"] == "approval_required" for event in events)
+
+
+def test_permission_exception_is_the_single_approval_recorded_by_action_ledger(
+    tmp_path,
+):
+    events = []
+
+    class Model:
+        def __init__(self):
+            self.calls = 0
+
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, _messages):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "exception-write",
+                            "name": "write_workspace_file",
+                            "args": {
+                                "relative_path": "private/data.txt",
+                                "content": "changed",
+                            },
+                        }
+                    ],
+                )
+            return SimpleNamespace(content="已写入。", tool_calls=[])
+
+    def write_workspace_file(relative_path: str, content: str) -> str:
+        """Write a test file."""
+        return f"{relative_path}:{content}"
+
+    tool = set_tool_risk(
+        StructuredTool.from_function(write_workspace_file),
+        ToolRisk("write", "修改测试文件", "conditional"),
+    )
+    broker = ApprovalBroker(timeout_seconds=1)
+
+    def approve(event):
+        events.append(event)
+        if event["type"] == "approval_required":
+            broker.resolve(event["approval_id"], True)
+
+    ledger = ActionLedger(tmp_path / "actions.sqlite")
+    agent = KnowledgeAgent(Model(), "qwen", tools=[tool])
+    agent.permission_workspace = tmp_path
+    agent.permission_roots = [tmp_path]
+    agent.action_ledger = ledger
+    try:
+        result = agent.run(
+            "修改受限文件",
+            "coding",
+            run_id="permission-ledger-run",
+            approval_broker=broker,
+            task_permissions={"denied_paths": ["private/**"]},
+            progress_callback=approve,
+        )
+        trace = result["tool_trace"][0]
+        record = ledger.get(trace["action_id"])
+    finally:
+        ledger.close()
+
+    assert trace["success"] is True
+    assert sum(event["type"] == "approval_required" for event in events) == 1
+    assert record["approval_status"] == "approved"
+    assert record["status"] == "succeeded"
+
+
+def test_agent_projects_global_permission_rule_failures_as_structured_decisions(
+    tmp_path,
+):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "data.txt").write_text("private", encoding="utf-8")
+    files = FileTool(
+        tmp_path,
+        permission_rules=PermissionRules(
+            [tmp_path],
+            denied_paths=["private/**"],
+            scope="global",
+        ),
+    )
+
+    class BoundModel:
+        def __init__(self):
+            self.calls = 0
+
+        def invoke(self, _messages):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "global-denied",
+                            "name": "read_workspace_file",
+                            "args": {"relative_path": "private/data.txt"},
+                        }
+                    ],
+                )
+            return SimpleNamespace(content="全局规则已拦截。", tool_calls=[])
+
+    class FakeModel:
+        def __init__(self):
+            self.bound = BoundModel()
+
+        def bind_tools(self, _tools):
+            return self.bound
+
+    tool = set_tool_risk(
+        StructuredTool.from_function(
+            files.read_text,
+            name="read_workspace_file",
+            description="Read a workspace file.",
+        ),
+        ToolRisk("read", "读取测试文件", "never"),
+    )
+    agent = KnowledgeAgent(FakeModel(), "qwen", tools=[tool])
+
+    result = agent.run("读取 private/data.txt", "research")
+
+    trace = result["tool_trace"][0]
+    assert trace["policy_decision"] == "path_denied"
+    assert trace["permission_decision"]["scope"] == "global"
+    assert trace["permission_decision"]["rule_sha256"]
+    assert "private/**" not in str(trace["permission_decision"])
 
 
 def test_large_tool_result_is_truncated_before_returning_to_model():
@@ -268,6 +590,157 @@ def test_file_tool_blocks_runtime_state_by_resolved_casefolded_path(tmp_path):
     listed = files.list_files()
     assert str(checkpoint) not in listed
     assert str(qdrant / "index.json") not in listed
+
+
+def test_file_tool_enforces_deny_and_read_only_rules(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "hidden.txt").write_text("hidden", encoding="utf-8")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    guide = docs / "guide.md"
+    guide.write_text("guide", encoding="utf-8")
+    rules = PermissionRules(
+        [tmp_path],
+        denied_paths=["private/**"],
+        read_only_paths=["docs/**"],
+    )
+    files = FileTool(tmp_path, permission_rules=rules)
+
+    assert files.read_text("docs/guide.md") == "guide"
+    assert str(private / "hidden.txt") not in files.list_files()
+    with pytest.raises(PermissionRuleDenied, match="Read-only"):
+        files.write_text("docs/guide.md", "changed")
+    with pytest.raises(PermissionRuleDenied, match="denied"):
+        files.read_text("private/hidden.txt")
+
+
+def test_file_tool_cannot_bypass_denied_path_through_symlink(tmp_path):
+    public = tmp_path / "public"
+    public.mkdir()
+    target = public / "visible.txt"
+    target.write_text("visible", encoding="utf-8")
+    private = tmp_path / "private"
+    private.mkdir()
+    alias = private / "alias.txt"
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        pytest.skip("Symlink creation is unavailable on this platform")
+    files = FileTool(
+        tmp_path,
+        permission_rules=PermissionRules([tmp_path], denied_paths=["private/**"]),
+    )
+
+    with pytest.raises(PermissionRuleDenied, match="denied"):
+        files.read_text("private/alias.txt")
+
+
+def test_project_command_tool_enforces_explicit_command_rules(tmp_path):
+    rules = PermissionRules(
+        [tmp_path],
+        allowed_commands=[["python", "-m", "compileall"]],
+        denied_commands=[["python", "-m", "compileall", "private"]],
+    )
+    commands = ProjectCommandTool(tmp_path, permission_rules=rules)
+
+    result = commands.run("python", ["-m", "compileall", "-q", "."])
+    assert result["success"] is True
+    with pytest.raises(PermissionRuleDenied, match="denied"):
+        commands.run("python", ["-m", "compileall", "private"])
+
+
+def test_path_rules_remove_unbounded_command_and_coding_delegate_tools(tmp_path):
+    manager = CapabilityManager(
+        tmp_path / "config.json",
+        skill_roots=[],
+        runtime_workspace=tmp_path,
+    )
+    manager.update_permissions(
+        {
+            "roots": [str(tmp_path)],
+            "command_mode": "controlled",
+            "manager_access": True,
+            "denied_paths": ["private/**"],
+        }
+    )
+
+    worktrees = WorktreeManager(
+        tmp_path / "managed",
+        tmp_path / "worktrees.sqlite",
+        allowed_project_roots=[tmp_path],
+    )
+    try:
+        tools = build_workspace_tools(
+            Settings(
+                _env_file=None,
+                agent_workspace=tmp_path,
+                enable_codex_tool=True,
+                cursor_api_key="test-key",
+            ),
+            capability_manager=manager,
+            worktree_manager=worktrees,
+        )
+        names = {tool.name for tool in tools}
+    finally:
+        worktrees.close()
+
+    assert "run_project_command" not in names
+    assert "delegate_to_codex" not in names
+    assert "delegate_to_factory_droid" not in names
+    assert "delegate_to_kimi_code" not in names
+    assert "delegate_to_cursor_cloud" not in names
+    assert not any("managed_worktree" in name for name in names)
+
+
+def test_managed_worktree_tools_include_pr_review_update_merge_and_collaboration(tmp_path):
+    worktrees = WorktreeManager(
+        tmp_path / "managed",
+        tmp_path / "worktrees.sqlite",
+        allowed_project_roots=[tmp_path],
+    )
+    try:
+        tools = build_workspace_tools(
+            Settings(_env_file=None, agent_workspace=tmp_path),
+            worktree_manager=worktrees,
+        )
+    finally:
+        worktrees.close()
+
+    by_name = {tool.name: tool for tool in tools}
+    assert "get_managed_pull_request" in by_name
+    assert "update_managed_pull_request" in by_name
+    assert "merge_managed_pull_request" in by_name
+    assert "update_managed_pull_request_collaboration" in by_name
+    assert "enqueue_managed_pull_request" in by_name
+    assert "dequeue_managed_pull_request" in by_name
+    assert "update_managed_pull_request_branch" in by_name
+    assert "get_managed_pull_requests" in by_name
+    assert "batch_update_managed_pull_request_collaboration" in by_name
+    assert "update_managed_pull_request_review_thread" in by_name
+    assert "update_managed_pull_request_file_viewed" in by_name
+    assert "retry_managed_pull_request_merge_group_failed_jobs" in by_name
+    assert "plan_managed_pull_request_stack" in by_name
+    assert "refresh_managed_pull_request_stack" in by_name
+    assert resolve_tool_risk(by_name["get_managed_pull_requests"]).level == "read"
+    assert resolve_tool_risk(by_name["get_managed_pull_request"]).level == "read"
+    assert resolve_tool_risk(by_name["plan_managed_pull_request_stack"]).level == "read"
+    for name in (
+        "update_managed_pull_request",
+        "merge_managed_pull_request",
+        "update_managed_pull_request_collaboration",
+        "enqueue_managed_pull_request",
+        "dequeue_managed_pull_request",
+        "update_managed_pull_request_branch",
+        "batch_update_managed_pull_request_collaboration",
+        "update_managed_pull_request_review_thread",
+        "update_managed_pull_request_file_viewed",
+        "retry_managed_pull_request_merge_group_failed_jobs",
+        "refresh_managed_pull_request_stack",
+    ):
+        risk = resolve_tool_risk(by_name[name])
+        assert risk.approval == "always"
+        assert risk.external_side_effect is True
 
 
 def test_file_tool_resolves_symlinks_before_authorization(tmp_path):

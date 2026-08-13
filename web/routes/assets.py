@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
+from capabilities.plugins import PluginError
 from mobile.connector.qwen_asr import transcribe_audio
 from web.dependencies import AppServices
 from web.schemas import (
     AttachmentUploadRequest,
     LocalAttachmentRequest,
     LocalVoiceRequest,
+    MarketplacePluginInstallRequest,
     MCPServerRequest,
     PermissionConfigRequest,
+    PluginInstallRequest,
+    PluginPublisherRequest,
+    PluginPublisherRevokeRequest,
+    PluginTrustRequest,
+    ProjectProfileRequest,
     SkillToggleRequest,
 )
 
@@ -31,11 +40,6 @@ def create_assets_router(services: AppServices) -> APIRouter:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @router.get("/api/capabilities")
-    def capabilities() -> dict[str, Any]:
-        """Return discovered Skills and configured MCP servers."""
-        return capability_manager.snapshot()
-
     @router.get("/api/projects")
     def projects() -> dict[str, Any]:
         """List recognizable projects inside user-authorized roots."""
@@ -44,14 +48,97 @@ def create_assets_router(services: AppServices) -> APIRouter:
 
     @router.get("/api/projects/tree")
     def project_tree(
-        project_path: str = Query(min_length=1, max_length=2000),
+        project_path: str | None = Query(default=None, min_length=1, max_length=2000),
+        project_id: str | None = Query(default=None, pattern="^project_[0-9a-f]{32}$"),
+        project_host_id: str | None = Query(default=None, pattern="^host_[0-9a-f]{32}$"),
+        portable_key: str | None = Query(default=None, pattern="^git_[0-9a-f]{64}$"),
         relative_path: str = Query(default=".", max_length=2000),
     ) -> dict[str, Any]:
         """Return one lazy directory level for desktop and mobile clients."""
         try:
-            return project_catalog.tree(project_path, relative_path)
+            return project_catalog.tree(
+                project_path,
+                relative_path,
+                project_id=project_id,
+                project_host_id=project_host_id,
+                portable_key=portable_key,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/api/projects/profile")
+    def project_profile(
+        project_path: str | None = Query(default=None, min_length=1, max_length=2000),
+        project_id: str | None = Query(default=None, pattern="^project_[0-9a-f]{32}$"),
+        project_host_id: str | None = Query(default=None, pattern="^host_[0-9a-f]{32}$"),
+        portable_key: str | None = Query(default=None, pattern="^git_[0-9a-f]{64}$"),
+        relative_path: str = Query(default=".", max_length=2000),
+        source_project_path: str | None = Query(default=None, max_length=2000),
+    ) -> dict[str, Any]:
+        """Return local defaults plus the exact effective AGENTS rule chain."""
+        try:
+            context = project_catalog.normalize_context(
+                {
+                    "project_path": project_path,
+                    "project_id": project_id,
+                    "project_host_id": project_host_id,
+                    "portable_key": portable_key,
+                    "relative_path": relative_path,
+                    "source_project_path": source_project_path,
+                }
+            )
+            documents = services.guidance_loader.load(
+                context["project_path"],
+                Path(context["project_path"]) / context["relative_path"],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        root = Path(context["project_path"])
+        rules = []
+        for precedence, document in enumerate(documents, start=1):
+            path = Path(document.path)
+            rules.append(
+                {
+                    "path": document.path,
+                    "scope": "project" if path == root or root in path.parents else "global",
+                    "precedence": precedence,
+                    "truncated": document.truncated,
+                    "content": document.content,
+                    "sha256": hashlib.sha256(document.content.encode("utf-8")).hexdigest(),
+                    "editable_relative_path": (
+                        path.parent.relative_to(root).as_posix() or "."
+                    ) if root in path.parents else None,
+                }
+            )
+        profile_path = context.get("source_project_path") or context["project_path"]
+        profile = services.project_profiles.get(profile_path)
+        return {
+            **profile,
+            "profile_project_path": profile_path,
+            "project_name": context["project_name"],
+            "project_id": context.get("project_id"),
+            "project_host_id": context.get("project_host_id"),
+            "portable_key": context.get("portable_key"),
+            "relative_path": context["relative_path"],
+            "rules": rules,
+            "events": services.project_profiles.events(context["project_path"]),
+            "guidance_events": services.project_profiles.guidance_events(
+                context["project_path"]
+            ),
+        }
+
+    @router.put("/api/projects/profile")
+    def update_project_profile(payload: ProjectProfileRequest) -> dict[str, Any]:
+        """Set a project default without writing into the selected repository."""
+        try:
+            project = project_catalog.validate_project(payload.project_path)
+            profile = services.project_profiles.set_default_mode(
+                project,
+                payload.default_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {**profile, "events": services.project_profiles.events(project)}
 
     @router.put("/api/capabilities/permissions")
     async def update_permissions(
@@ -83,6 +170,99 @@ def create_assets_router(services: AppServices) -> APIRouter:
         transition = await request.app.state.container.reset(
             reason="skill_toggled",
         )
+        return {**result, "runtime_transition": transition}
+
+    @router.post("/api/capabilities/plugins/install", status_code=201)
+    def install_plugin(payload: PluginInstallRequest) -> dict[str, Any]:
+        try:
+            return capability_manager.install_plugin(payload.source)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (OSError, ValueError, PluginError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/capabilities/plugins/install-marketplace", status_code=201)
+    def install_marketplace_plugin(payload: MarketplacePluginInstallRequest) -> dict[str, Any]:
+        try:
+            return capability_manager.install_marketplace_plugin(
+                payload.marketplace_path, payload.plugin_name
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (OSError, ValueError, PluginError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    @router.put("/api/capabilities/plugins/{plugin_id}/trust")
+    async def trust_plugin(
+        plugin_id: str,
+        payload: PluginTrustRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        try:
+            result = capability_manager.set_plugin_trusted(
+                plugin_id, payload.trusted, method=payload.method
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Plugin not found") from exc
+        except PluginError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        transition = await request.app.state.container.reset(reason="plugin_trust_changed")
+        return {**result, "runtime_transition": transition}
+
+    @router.post("/api/capabilities/plugin-publishers", status_code=201)
+    async def add_plugin_publisher(
+        payload: PluginPublisherRequest, request: Request
+    ) -> dict[str, Any]:
+        try:
+            result = capability_manager.add_plugin_publisher(
+                payload.label, payload.public_key
+            )
+        except PluginError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        transition = await request.app.state.container.reset(
+            reason="plugin_publisher_added"
+        )
+        return {**result, "runtime_transition": transition}
+
+    @router.delete("/api/capabilities/plugin-publishers/{key_id}")
+    async def revoke_plugin_publisher(
+        key_id: str,
+        payload: PluginPublisherRevokeRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        del payload
+        try:
+            result = capability_manager.revoke_plugin_publisher(key_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Publisher key not found") from exc
+        transition = await request.app.state.container.reset(
+            reason="plugin_publisher_revoked"
+        )
+        return {**result, "runtime_transition": transition}
+
+    @router.put("/api/capabilities/plugins/{plugin_id}/enabled")
+    async def enable_plugin(
+        plugin_id: str,
+        payload: SkillToggleRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        try:
+            result = capability_manager.set_plugin_enabled(plugin_id, payload.enabled)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Plugin not found") from exc
+        except PluginError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        transition = await request.app.state.container.reset(reason="plugin_enabled_changed")
+        return {**result, "runtime_transition": transition}
+
+    @router.delete("/api/capabilities/plugins/{plugin_id}")
+    async def remove_plugin(plugin_id: str, request: Request) -> dict[str, Any]:
+        try:
+            result = capability_manager.remove_plugin(plugin_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Plugin not found") from exc
+        except PluginError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        transition = await request.app.state.container.reset(reason="plugin_removed")
         return {**result, "runtime_transition": transition}
 
     @router.post("/api/capabilities/mcp", status_code=201)

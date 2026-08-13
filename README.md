@@ -13,20 +13,60 @@ Kimi Code 的扩展边界。
 - Specialist 草稿与最终回复分离；只有验证通过后的 Final Response 可对用户发消息
 - 每轮由 typed Execution Contract 生成短期 Tool Grant，模型只绑定本轮最小工具集，
   执行入口再次校验 run、时效、风险与参数
+- Router、Execution Contract 与 Planner 共用确定性动作意图解析；持久化修改和权限诊断
+  自动交给 Work Agent，避免路由为普通对话后只获得只读工具
 - SQLite Action Ledger 在副作用前持久化动作身份，跨进程恢复时拒绝不安全重放
 - 超过 2,000 token 的工具原文脱敏外置，并通过 opaque reference 分页回查
 - 长会话以 revision + compare-and-swap 维护派生摘要，原始 Session 仍是事实源
-- 两个以上显式独立交付物按稳定 subtask id 顺序执行；依赖步骤保持单任务
+- 两个以上显式独立交付物按稳定 subtask id 有界并行执行；子 Agent 的父任务、继承权限、
+  消息、结果和中断状态持久化，依赖步骤仍保持单任务
+- 并行子 Agent 在真实调用层继承父任务的 Plan/Build、任务级权限和 worktree 映射；运行中
+  可在安全边界暂停/恢复、单独取消或接收补充指令，单个孩子取消不会误停兄弟
 - 四个职责明确的 Agent：总管、知识库、工作执行、创意
 - 用户资料、对话记录、知识文件三类本地记忆接口
+- 每条会话记忆有稳定 ID 和全局/项目范围；项目 worktree 继承源项目身份，项目任务只召回
+  全局记忆与当前项目记忆，不读取其他项目
+- 忆海管理支持搜索、状态筛选、追加式遗忘/恢复和精选知识显式删除；遗忘不改写权威 JSONL，
+  派生侧车无法物理擦除时会暂停对应范围的侧车召回
+- 用户画像支持字段级新增、编辑和确认删除；每次变更使用持久 revision 防止覆盖并发修改，
+  通过原子替换保存，审计日志只记录字段名和操作、不复制画像值
 - 独立 MemPalace 个人记忆侧车、异步归档与分层语义召回
 - 基于 LangChain `StructuredTool` 的工具注册框架
-- 默认优先使用 Qwen3.8 Token Plan，其次 OpenAI；无 Key 时进入本地模式
+- 默认优先使用 Qwen3.8 Token Plan，其次 OpenAI；无 Key 时进入本地模式；配置页可独立
+  配置主/决策模型，并分别验证主调用与结构化决策链，只有双链路通过才显示完整可用
+- Auto 同时配置 Qwen 与 OpenAI 时建立真实调用候选链；Qwen 调用失败后以同一 Tool
+  Grant 和完整消息历史切换 OpenAI，并按实际 Provider 分别记录失败与 Token 用量
 - 本地 FastAPI Web Console：对话、状态、路由轨迹与任务档案
+- 持久 Goal、计划任务与本地通知；无人值守运行复用普通权限链且自动拒绝待审批动作
+- 计划任务与人工聊天、Goal 自动轮次共用同一任务串行队列；任务繁忙只延期且不消耗重试，
+  单次运行可取消而不会停止整个调度器，自动输入在会话中明确标为 AUTOMATION
+- 任务和计划任务可创建 Git worktree 隔离副本；脏副本拒绝清理，源项目不被直接改动
+- 自动任务把休眠/离线后的处理策略持久化为“合并补跑一次、跳过过期窗口、按顺序有限
+  补跑”三种模式；宽限期、补跑上限、原计划时间、错过范围和批次 ID 均可审计，重试与
+  任务繁忙延期不会重置补跑额度或形成开机任务风暴
+- GitHub PR 支持检查、评审、讨论、评审人、标签、里程碑和 head 绑定安全合并；fork PR
+  通过 base/head 双 remote 的真实 GitHub URL 显式绑定，未绑定时保持只读
+- 隔离副本提供结构化 Git 状态、diff、逐路径暂存、提交、非强制推送与 GitHub PR；
+  可读取检查、普通讨论、Review 总结和逐行评审意见，更新标题/正文/目标分支；安全合并会
+  重新验证完整 head OID、草稿状态、评审决定、所有检查及 CLEAN 合并状态，并且不允许
+  `--admin` 绕过；目标分支要求 merge queue 时使用 GitHub GraphQL 官方入队/出队 mutation，
+  支持普通顺序或显式队首优先，并以仓库规则和真实队列查询闭环确认；PR head 可按完整
+  reviewed OID 用 merge/rebase 同步目标分支，队列中强制先出队；批量 Review 中心对最多
+  20 个受管 PR 逐项重读、修改、审计并明确部分成功；代码 Review Thread 可解决/重新打开，
+  变更文件可标记已查看/未查看，均锁定完整 head 并做后置确认。GitHub 原生 PR Stack 会读取
+  官方成员和位置，要求完整绑定全部受管副本后自底向上更新，失败层会阻断所有上层而不伪装
+  为原子成功。队列中的 PR 还会从官方 `merge_group` Actions 运行读取合并组 SHA、workflow
+  和失败 job；重跑失败 jobs 必须同时锁定 PR head、当前合并组、run ID 与 attempt，且不把
+  第三方 App 检查伪装成可重跑。Agent 调用推送、PR 更新、批量协作、
+  队列操作和合并时始终需要审批，所有变更动作都有值无关审计
+- Browser/Computer MCP 与内置网页读取共用观察—导航—操作证据协议；点击、输入和键鼠
+  动作必须关联同一运行中的先前观察，证据记录不复制页面正文、截图或输入内容
 - AG-UI 标准事件流：实时展示运行生命周期、路由、Agent 步骤和最终回复真流式分片
 - Runtime generation 与事务化配置：候选运行时验证成功后一次提交，失败自动回滚，
   活动任务不会被配置保存中途关闭
 - Context Engine v0.2：分层组装、线程持久化、上下文预算与重启恢复
+- 任务列表使用可从权威 Session JSON 重建的本地摘要索引与服务端分页；轮询不再解析
+  全部消息，索引损坏会降级/重建且不会阻断正常会话保存
 - 本地用量账本：按 Provider 统计调用、耗时、成功率和可用 Token 元数据
 - 多模态输入：截图粘贴、文件拖拽、PDF/Office 文档解析与视频关键帧
 - Work Agent 执行能力：工作区文件、受控命令、Codex CLI、Factory Droid、
@@ -75,9 +115,39 @@ OpenAI 兼容协议接入 `ChatOpenAI`，工作流本身不直接依赖具体模
 7. 精选知识
 8. 当前任务的工具历史
 
+长期记忆范围由规范化项目路径生成。普通任务只使用全局记忆；项目任务合并全局记忆和当前
+项目记忆。Git worktree 使用 `source_project_path`，因此隔离副本不会形成另一套错误的项目
+记忆。新项目记忆在 MemPalace 中进入独立项目 wing，查询不会跨项目。
+
+本机配置中心的“忆海管理”读取权威 `conversations.jsonl`。新记录带随机 `memory_id`；旧
+记录在读取时获得由规范化 JSON 计算的稳定 legacy ID，不需要重写历史文件。遗忘和恢复
+写入追加式 `memory_events.jsonl`，重启后继续生效。遗忘会立即排除本地召回；若派生
+MemPalace 尚不支持逐条物理擦除，该范围的侧车召回会被保守暂停，避免已遗忘内容重新进入
+上下文。精选知识删除则需要显式确认，并删除权威 Markdown 及其派生索引。解析后的记忆
+目录按两个 JSONL 文件的修改时间与大小缓存；文件未变化时，普通召回不会反复解析全部
+历史，新增记忆或管理事件会立即使缓存失效。
+
+用户画像仍以可携带的 `user_profile.json` 为事实源，但采用带 `revision` 的版本化信封。
+配置中心可按字符串、数字、布尔值、对象、列表或空值管理单个字段；保存和删除必须携带读取时
+的 revision，旧页面不会静默覆盖新修改。写入先追加无值 `prepared` 审计，再原子替换画像，
+最后追加 `committed`；若进程在发布后中断，下一次读取会补记恢复事件。旧版普通 JSON 对象
+会在第一次修改时无损迁移，密钥类字段禁止通过管理接口写入，嵌套凭据会在落盘前脱敏。
+
 会话保存在 `memory/data/sessions/<thread-id>.json`，因此刷新页面或重启桌面应用后仍能
 恢复。默认上下文预算为 8,000 个 `cl100k_base` 估算 token；超过预算时从工具历史等
 低优先级层开始丢弃。`context_stats` 会记录估算器、各层 token、被丢弃层和截断状态。
+
+桌面侧栏按项目管理这些持久会话，支持搜索、重命名、置顶、创建独立分支、归档、恢复和
+永久删除。标题、置顶、归档及分支来源保存在 Session JSON 的 `metadata` 中；旧会话加载
+时会自动获得兼容默认值。分支复制创建时的消息、任务状态和摘要快照，之后父会话与分支
+分别写入，互不覆盖；分支不会复制 JSONL 或 MemPalace 审计记录。
+
+归档只影响普通任务列表，不会删除消息、会话摘要、JSONL 审计记录或 MemPalace Outbox。
+运行中或仍有排队消息的会话不能归档或创建分支。永久删除只允许对已归档且空闲的会话
+执行；recoverable checkpoint、关联计划任务或尚未移除的 task worktree 会阻止删除，要求用户
+先明确处理。删除会物理清除该任务 checkpoint，并擦除 Goal、子 Agent 和 Session 的可变内容；
+不含消息和摘要的 Session 墓碑防止旧 JSONL 审计记录在重启后把任务重新带回侧栏。值无关的
+审批/权限/交互索引以及 JSONL、MemPalace 审计事实仍按各自保留策略保存。
 
 ```mermaid
 flowchart LR
@@ -231,7 +301,7 @@ Copy-Item .env.example .env
 | `LLM_PROVIDER` | `auto`、`qwen`、`openai` 或 `local` | 否 |
 | `QWEN_API_KEY` | Token Plan 专属 Key | 使用 Qwen 时 |
 | `QWEN_BASE_URL` | Token Plan OpenAI 兼容端点 | 否 |
-| `QWEN_MODEL` | 默认 `qwen3.8-max-preview` | 否 |
+| `QWEN_MODEL` | 默认 `qwen3.8-max` | 否 |
 | `QWEN_DECISION_MODEL` | 结构化决策专用模型，默认 `qwen3.6-flash` | 否 |
 | `QWEN_REASONING_EFFORT` | `low`、`medium` 或 `xhigh` | 否 |
 | `QWEN_TEMPERATURE` | Qwen3.8 温度，最低 0.6 | 否 |
@@ -256,6 +326,15 @@ Copy-Item .env.example .env
 | `KNOWLEDGE_QDRANT_MODE` | `local` 使用本地目录，`remote` 使用 `QDRANT_URL`；默认 local | 否 |
 | `KNOWLEDGE_EMBEDDING_MODEL` | FastEmbed 模型，默认 `BAAI/bge-small-zh-v1.5` | 否 |
 | `AGENT_WORKSPACE` | Work Agent工作区；显式路径优先，默认会从发布目录向上识别源码根 | 否 |
+| `MANAGED_WORKTREE_ROOT` | Bigbox 管理的任务隔离副本根目录；默认 `~/.bigbox/worktrees` | 否 |
+| `SUBAGENT_MAX_CONCURRENCY` | 独立子 Agent 并发上限，默认 2，最大 4 | 否 |
+| `GOAL_CONTINUATION_ENABLED` | 活跃长期目标由应用后台自动续跑，默认 true | 否 |
+| `GOAL_CONTINUATION_POLL_SECONDS` | 到期 Goal 扫描间隔，默认 2 秒 | 否 |
+| `GOAL_CONTINUATION_DELAY_SECONDS` | 每轮完成后再次推进的最短间隔，默认 1 秒 | 否 |
+| `GOAL_CONTINUATION_BUSY_DELAY_SECONDS` | 同任务繁忙或本轮失败时延期时间，默认 5 秒 | 否 |
+| `GOAL_CONTINUATION_LEASE_SECONDS` | 自动轮次数据库租约，默认 300 秒；崩溃后可回收 | 否 |
+| `MANAGED_PERMISSION_POLICY_PATH` | 部署管理员只读权限策略 JSON；配置损坏时 fail closed | 否 |
+| `MANAGED_HOOK_CONFIG_PATH` | 部署管理员只读 `hooks.json` 或含 `[hooks]` 的 `config.toml`；普通用户不可停用 | 否 |
 | `ENABLE_COMMAND_TOOLS` | 启用受控项目命令，默认 true | 否 |
 | `ENABLE_CODEX_TOOL` | 本机存在 Codex CLI 时启用委托工具，默认 true | 否 |
 | `ENABLE_FACTORY_TOOL` | 本机存在 Droid CLI 时启用 Factory 委托，默认 true | 否 |
@@ -311,7 +390,7 @@ Qwen3.8 Token Plan 的 Key 以 `sk-sp-` 开头，必须使用 Token Plan 专属�
 LLM_PROVIDER=qwen
 QWEN_API_KEY=在控制台重新生成的密钥
 QWEN_BASE_URL=https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
-QWEN_MODEL=qwen3.8-max-preview
+QWEN_MODEL=qwen3.8-max
 QWEN_DECISION_MODEL=qwen3.6-flash
 QWEN_REASONING_EFFORT=xhigh
 QWEN_TEMPERATURE=0.6
@@ -319,9 +398,8 @@ QWEN_TEMPERATURE=0.6
 
 `LLM_PROVIDER=auto` 时的优先级是 Qwen → OpenAI → 本地模式。Manager 会首先使用
 Qwen3.8 分析目标和约束，Router 再选择专业 Agent，专业 Agent 复用主模型完成执行。
-`qwen3.8-max-preview` 是强制思考的预览模型，不适合 Function Calling 结构化决策；
-Router、Planner 和 Verifier 因此使用独立的非思考 `qwen3.6-flash`，避免协议冲突并
-隔离决策成本。
+`qwen3.8-max` 负责主 Agent 的复杂推理；Router、Planner 和 Verifier 使用独立的
+非思考 `qwen3.6-flash`，避免结构化决策与深度思考互相干扰并隔离决策成本。
 
 ## 启动
 
@@ -409,7 +487,7 @@ python main.py --web
 
 控制台提供：
 
-- Qwen/OpenAI/本地 provider 和当前模型状态
+- Qwen/OpenAI/本地 Provider 的配置值、实际运行值、降级链和可验证能力状态
 - MemPalace/本地 Memory 状态
 - 浏览器对话输入
 - Router 任务类型、目标 Agent 和路由原因
@@ -420,6 +498,19 @@ python main.py --web
 
 模型控制舱可以更新本地 API Key。读取配置时后端只返回“已配置/未配置”，永远不会把
 Key 原文发回浏览器；Key 输入框留空会保留现有值。
+
+配置了 Key 只代表客户端可以构造，不代表端点、模型 ID、认证或 Token Plan 套餐已经
+可调用。模型页的“检测当前模型”会在用户点击后借用当前 Runtime generation，发起一次
+极小模型请求，并把成功、超时、认证、模型不存在、限流或网络失败等脱敏结果保存到本机
+`model_probes.sqlite`。普通页面加载和 `GET /api/status` 只读取最近证据，不联网，也不
+消耗 Token；配置切换成功后旧探测证据会失效。
+
+`LLM_PROVIDER=auto` 且两套 Key 都已配置时，运行时会为 Specialist 构造
+`Qwen -> OpenAI` 候选链。主 Provider 在真实调用中失败才会进入备用 Provider；两边绑定
+完全相同的本轮最小工具集合。备用 Provider 一旦接手，同一任务后续工具轮次继续使用它，
+不会反复重试已失败的主 Provider。显式选择 `qwen` 或 `openai` 时不会跨 Provider；用户
+取消也不会被误判成故障重试。最终任务结果保留 `model_fallback` 证据，进度面板会显示
+实际切换路径。
 
 模型与集成配置使用事务化 Runtime generation：
 
@@ -433,7 +524,8 @@ Key 原文发回浏览器；Key 输入框留空会保留现有值。
 6. 相同配置返回 `status="skipped"`，不重建 Runtime，也不写 `.env`。
 
 `GET /api/status`、模型页和集成页会显示当前 generation、phase、活动 lease 数和
-deferred 状态；这些诊断字段不包含配置值或密钥。
+deferred 状态；模型诊断同时返回无密钥指纹、Provider 候选链和最近探测状态。这些字段
+不包含 Key、提示词、模型回复或 Provider 原始错误文本。
 
 默认只监听本机回环地址并使用每进程随机会话令牌。该令牌只解决同一台机器上其他进程
 误调用本地 API 的问题，不替代 HTTPS、限流或防火墙；不要把 `WEB_HOST` 改为
@@ -445,7 +537,9 @@ deferred 状态；这些诊断字段不包含配置值或密钥。
 - 读取类工具可直接执行；未标注工具按高风险处理并默认要求审批。
 - 文件写入、受控命令和本机委托在授权不明确时审批；删除、完整命令和外部写入始终审批。
 - Web 与交互 CLI 可批准或拒绝；拒绝、超时、取消及无 Broker 都按不执行处理。
-- 审批只存在于当前进程内。应用崩溃或重启后，待审批任务不会恢复或继续执行。
+- 审批参数只存在于当前进程内；审批索引以不含参数的形式写入
+  `BIGBOX_MEMORY_DIR/approvals.sqlite`。重启后旧审批不能直接批准，用户必须显式恢复原 run，
+  系统重新执行权限链并生成新的实时审批 ID。
 - `WEB_AUTH_ENABLED=false` 仅用于受信任的兼容环境，不建议日常关闭。
 
 ### Run checkpoint 与恢复
@@ -453,8 +547,9 @@ deferred 状态；这些诊断字段不包含配置值或密钥。
 启用 `CHECKPOINT_ENABLED` 后，节点边界写入
 `BIGBOX_MEMORY_DIR/checkpoints.sqlite`。失败的 run 可使用原 `run_id` 从最近节点边界继续；
 已完成的同 ID 请求直接返回持久 state，不会重复执行。`GET /api/runs/{run_id}` 可查询
-`running`、`waiting`、`failed`、`recoverable` 或 `complete` 状态。它不恢复进行中的网络
-请求、外部子进程或待审批操作；这些边界仍按失败关闭处理。
+`running`、`waiting`、`failed`、`recoverable` 或 `complete` 状态。启动时遗留的 running
+run 按是否存在节点快照自动归为 recoverable 或 failed。它不重放进行中的网络请求、外部
+子进程或旧审批；待审批 run 只能从节点边界显式恢复并重新审批。
 
 ## Memory API
 
@@ -527,7 +622,153 @@ class FinanceAgent(BaseAgent):
 
 项目命令不经过 shell，只允许工作区 Python 脚本、pytest、Ruff、compileall 与只读 Git
 命令。文件工具禁止访问 `.env`、`.git` 和 Context Engine 会话数据。Codex 使用
-`workspace-write` 沙箱运行；写入和执行类工具只提供给 Work Agent。
+`workspace-write` 沙箱运行；写入和执行类工具只会提供给当前权限策略指定的 Manager 或
+Work Agent。
+
+每个任务可在输入框旁切换 `Plan` / `Build`。模式随任务持久化并由分叉继承：Build 继续
+按照用户本轮明确意图签发最小 ToolGrant；Plan 则在服务端强制只读，即使消息中出现修改、
+执行、删除、推送或发布要求，也不会把相应工具绑定给模型。任务运行中、存在排队消息或
+可恢复检查点时不能切换模式，避免恢复时扩大既有授权。
+
+权限中心可选择代码任务由“知知”主 Agent 直接完成，或交给 Work Agent。新安装和旧版
+默认配置使用主 Agent 直接执行，避免工具已经挂载却仍被固定路由转交；选择 Work Agent 时
+可同时卸载主 Agent 的工作区工具。这个选项只改变执行归属，不扩大 ToolGrant、目录范围、
+命令模式或审批权限。权限热加载期间，普通 API 请求持有运行时 generation 租约，旧数据库
+会等最后一个响应结束后再关闭，不会因配置重建打断任务列表或会话详情读取。
+
+主 Agent 的运行提示词与这条策略使用同一语义：执行归属为 Manager 且工具已绑定时必须
+直接完成具体产出，不能再以“协调 Agent”为由声称只有读取权限。明确修改、执行或权限诊断
+请求由确定性动作护栏直接进入执行路由，不再先调用一次随后必定被丢弃的决策模型。
+
+多个桌面窗口各自保留当前选中的任务，不会互相抢焦点；任务变更和运行完成通过不含正文的
+浏览器失效事件即时通知其他窗口。服务端轮询仍用于发现手机与自动任务变更，但后台窗口降为
+30 秒一次，回到前台立即刷新，避免多个窗口重复压测任务索引和 SQLite。
+
+任务侧栏支持鼠标拖拽和 `Alt+↑/↓` 键盘排序。浏览器只提交移动任务及前/后锚点，服务端按
+同项目、置顶、归档 lane 计算完整顺序并写回权威 Session JSON；分页页面不会提交残缺数组。
+多文件更新先写无正文 journal，进程中断后启动自动回放；摘要 SQLite 删除重建后顺序不丢，
+另一个桌面窗口会通过同一失效通道立即看到新顺序。
+
+任务菜单的“移”可把完整任务迁移到另一个已授权项目，也可解绑为个人对话；任务还可以直接
+拖到目标项目标题。迁移不是侧栏换组：服务端用任务 revision 和唯一迁移 ID 做冲突检查与
+幂等提交，并在整个检查/写入期间阻断新运行和新关联对象。目标选定后先显示关联对象预检：
+未完成 Goal 可按新项目做语义重启并保持暂停；Automation 会先暂停、改绑目标项目，再恢复原
+启用状态；干净 worktree 可在保留 Git 分支的前提下清理。每项都要单独勾选，正在运行的
+Goal/Automation，以及脏、失联或错误 worktree 仍会封锁。各存储都保存同一 move ID，进程在
+Session 写入前后中断都能继续，不重复重置 Goal。成功后保留消息、标题、置顶、归档、分叉/
+接力来源和摘要，但强制回到 Plan，清空任务临时权限、已选文件和 worktree 别名；迁移收据
+只保存不透明项目 ID，不复制绝对路径。
+
+权限中心还支持用户级细粒度规则：按授权根目录填写禁止路径和只读路径，并以参数数组前缀
+设置允许或禁止的命令。禁止规则优先；路径规则同时检查用户输入路径与符号链接解析后的
+真实路径，不能通过链接别名绕过。规则保存在用户配置目录而不是项目仓库，变更审计只记录
+哈希和数量，不复制路径或命令内容。启用路径规则后，无法逐路径证明安全的 MCP、受管 Git
+和本机/云端编码委派会从运行时撤下；普通命令也必须有显式允许前缀。配置损坏时文件与命令
+能力默认封锁，重新保存有效规则后才恢复。
+
+单个任务还可保存一层临时收缩规则：选择更小的目录范围，追加禁止/只读路径，并进一步
+收窄命令允许或禁止前缀。它只能减少用户级权限，不能加入全局授权范围外的目录，也不能
+覆盖全局禁止规则。规则随任务和分叉快照持久化，自动任务复用目标任务的同一版本；任务
+运行中、有排队消息或存在可恢复检查点时禁止修改。受管 worktree 会把源项目范围映射到
+隔离副本，但不会借此扩大目录权限。每次拦截会产生不含路径和命令原文的结构化说明，页面
+实时显示并在任务恢复后继续可见；损坏的任务规则在执行、会话接口和页面三处统一封锁。
+
+任务规则拦截一次具体文件或命令调用时，用户可以在运行中的审批卡片选择“仅允许这一次”。
+例外绑定当前 run、工具调用和完整参数指纹，只忽略最初命中的一条任务规则；另一条任务规则、
+全局禁止、授权目录外、Plan 模式、损坏配置、工具内置保护和动作账本都不能被绕过。自动任务
+使用自动拒绝审批，因此不会自行扩大权限。权限页的“规则试算”复用同一服务端检查器但不
+执行工具；命中历史按任务持久化并支持范围、结果、规则和工具筛选，只保存 run 哈希、规则
+指纹和结构化结果，不保存路径、命令或参数原文。
+
+当前任务规则可以保存为可复用模板。模板只复制任务级目录、禁止/只读路径及命令前缀，
+不保存 Plan/Build、审批结果、单次例外或工具参数；应用时会按当前全局与管理员边界重新校验。
+部署方还可通过 `MANAGED_PERMISSION_POLICY_PATH` 指定普通用户接口无法修改的只读 JSON 策略，
+对目录、路径规则、命令模式、Manager 工具访问和执行归属设置最大权限。配置路径存在但文件
+缺失或无效时，文件、命令、委派、MCP 和受管 Git 统一 fail closed。
+
+管理员策略示例：
+
+```json
+{
+  "allowed_roots": ["C:\\Projects"],
+  "denied_paths": ["**/*.key", "private/**"],
+  "read_only_paths": ["docs/published/**"],
+  "allowed_commands": [["python", "-m", "pytest"], ["git", "status"]],
+  "denied_commands": [["git", "push"]],
+  "max_command_mode": "controlled",
+  "manager_access_allowed": false,
+  "forced_execution_owner": "work"
+}
+```
+
+Hook 与 Codex 一样按层累积读取：个人 `~/.codex/hooks.json` 和 `config.toml`、当前项目
+`.codex/hooks.json` 和 `config.toml`、`MANAGED_HOOK_CONFIG_PATH` 指定的管理员配置，以及
+可信插件声明的 Hook。个人、项目和插件命令按完整定义哈希单独信任；项目 `.codex` 层还需
+独立信任，文件变化后自动失效。管理员 Hook 由部署策略信任并在界面标为锁定，普通用户
+不能停用。JSON 与 TOML 同层同时声明时不会互相覆盖，而是全部加载并显示合并警告。
+
+项目面板可以设置仅保存在 Bigbox 本机的项目默认 Plan/Build；它不会在仓库中创建隐藏
+配置或弄脏 Git 工作区。任务没有用户显式模式时才采用项目默认值，用户对单个任务的选择
+始终优先。面板同时展示当前目录真正生效的全局、仓库根和逐层
+`AGENTS.md` / `AGENTS.override.md`，包括优先顺序、来源、截断状态和内容哈希；这一视图
+与 Agent 运行时共用同一个规则加载器。项目默认同样适用于自动任务和受管 worktree 的
+源项目，任务列表会标明 Plan/Build 及“项目默认”来源。
+
+项目规则编辑器只允许修改所选项目内的 `AGENTS.md` 或 `AGENTS.override.md`，全局规则
+保持只读。每次写入必须先由服务端生成 unified diff，再使用与预览内容绑定的一次性凭证
+明确确认；基准 SHA-256 会阻止覆盖预览后的外部修改。实际写入复用任务级和全局文件权限，
+Plan 模式、活动/排队/可恢复任务以及只读或禁止路径都会拒绝，成功后执行同目录原子替换、
+立即失效规则缓存，并只审计路径及前后哈希而不保存规则正文。
+
+成功编辑的规则正文另存于独立的本机版本表，用于恢复，不混入值无关审计表；每个目标文件
+按内容哈希去重并最多保留 100 版。历史列表只显示时间、大小和哈希，用户载入某一版后仍需
+重新预览当前文件到历史内容的 diff 并确认，恢复不会绕过当前任务模式、权限或并发校验。
+单个历史版本和某一规则文件的全部本机历史都可显式确认删除；清理只作用于恢复材料，
+不会修改当前生效的规则文件，删除记录与值无关审计在同一个 SQLite 事务中提交。
+
+项目目录另有保存在 Bigbox 本机数据库的随机 `project_id`，不会向仓库写标记文件。聊天
+Session 同时保存规范化路径和该 ID；目录移动且只有一个同源 checkout 时 ID 可以续用，
+多个 checkout 同时存在则拒绝根据来源猜选。可选 `portable_key` 只是一段由去凭据 Git
+origin 计算的 SHA-256，不保存或返回远端 URL。项目列表批量解析身份共用一次 SQLite
+连接。加密手机连接器优先传递 opaque ID，并从返回值剥离 Windows 绝对路径；项目规则的
+查看、历史、diff、确认写入和清理直接复用桌面 API，所以移动端不会获得额外文件权限。
+
+每台 Bigbox 安装还有随机持久的 `project_host_id`。来自另一台电脑的项目引用不会凭
+portable key 自动落到某个目录：客户端先读取所有同源候选，用户明确选择并确认后才保存
+`外部 host/project -> 本机 project_id` 映射。映射可以查看和确认删除，新增、改绑、删除
+都留下只含 ID、哈希和时间的审计；portable key 改变或映射不存在时项目访问立即失败。
+
+移动连接器不再局限于固定的 `remote-mobile` 对话。手机可分页搜索权威任务列表、读取最多
+200 条公开用户/助手消息、继续指定任务，以及改名、置顶、归档、切换 Plan/Build、分叉和
+删除。所有动作调用桌面已有 Session API，因此活动/排队/recoverable、归档前删除等边界
+保持一致。移动任务视图采用字段白名单，不返回任务权限、execution trace、工具结果或本机
+项目路径；项目上下文只携带 opaque project/host ID、portable key 和项目内相对路径。
+
+Android 客户端直接展示这份权威任务目录，可打开并继续指定任务，也可重命名、置顶、归档
+恢复、切换 Plan/Build、分叉和确认删除。项目迁移先发送 revision-bound 预检，手机明确展示
+Goal 语义重启、Automation 改绑和干净 worktree 清理影响后才允许确认；执行使用唯一 move ID
+复用桌面事务。外部 host/project 仍只经显式绑定解析，缺少绑定时返回加密的结构化错误，不会
+降级为路径传输或 portable key 猜选。预检和结果白名单不包含 Goal run/lease/evidence、Automation
+prompt/pending execution、worktree 路径/repo root、任务权限或 execution trace。
+
+跨主机 Session 接力同样经由加密连接器，但不会复制整份 Session JSON。源主机只导出最多
+200 条公开用户/助手消息、标题、源模式、项目外部身份和相对路径，并以规范 JSON 的
+SHA-256 校验完整性；checkpoint、审批、Goal、摘要、工具结果、执行轨迹、任务权限和绝对
+路径都不进入接力包。目标主机必须先显式绑定源项目身份，随后以 transfer ID 派生的确定性
+任务 ID 原子创建新任务；重试返回同一任务，不覆盖已有任务。导入任务总是从 Plan 模式和
+空任务权限开始，源 Build 模式只作为来源信息保留，须由用户在目标主机重新确认执行边界。
+
+未完成 Goal 可以在同一个内容接力上继续移交。桌面端“移交”会下载一个 JSON 接力文件并
+原子暂停源 Goal，避免两台电脑的自动续跑同时推进；目标端“导入目标”先验证项目绑定、
+Session/Goal 双层 revision 和完整性，再创建 Plan 模式任务与 paused Goal。若源任务存在
+recoverable checkpoint，接力包只记录 `semantic_restart`、是否可恢复以及最后公开节点名，
+不复制 checkpoint channel、pending write、run ID、审批或工具状态。目标机检查后须手动点击
+“恢复”才会开始新一轮。跨 Session JSON 与 Goal SQLite 的写入由持久 pending 记录衔接，
+进程中途退出后会在下次启动自动补齐；目标已有未完成 Goal 时标记冲突且不覆盖，用户清除
+原 Goal 后可对同一接力包幂等重试，也可明确丢弃冲突接力以清除暂存内容。桌面导入发现
+外部项目尚未绑定时会列出所有本机同源 checkout，必须由用户在对话框中点选后才建立映射；
+即使只有一个候选也不自动选择。手机连接器也提供 Goal 查看、创建、编辑、暂停/恢复及
+确认式接力，返回字段不含 lease、continuation run ID、原始证据或本机路径。
 
 ### 用户级 Skills 与跨会话能力
 
@@ -544,6 +785,37 @@ Skill 被扫描到不等于其中的任意脚本都会执行。Bigbox 只为具�
 
 运行时的工具目录是用户级的；每轮 `allowed_tools` 只是根据当前请求签发的最小权限 Grant，
 不会改变能力是否已安装。
+
+### Codex 兼容插件
+
+能力中心会只读识别用户 Codex 插件缓存中的 `.codex-plugin/plugin.json`，也可从当前项目
+或显式授权目录把本机插件原子复制到 Bigbox 的管理目录。安装不等于信任：新插件默认
+停用，必须由用户把信任绑定到当前插件全内容的 SHA-256 指纹后才能启用；任何文件变化
+都会使信任失效并停止有效加载。也可登记 Ed25519 发布者公钥，让信任绑定到通过签名验证
+的当前内容；撤销发布者密钥会立即停用所有依赖该密钥的插件并重建运行时。Bigbox 不接收
+或保存发布者私钥。
+
+安装、信任、取消信任、启停和移除均写入持久化安全记录。移除只会把 Bigbox 自己管理
+的副本移动到其 `.trash`，不会改动 Codex 缓存或任意外部插件目录。只有“可信且启用”的
+插件会贡献 Skill、`.app.json` 注册映射和 `.mcp.json` server；App 仅映射到底层 MCP，
+不会作为脚本执行。插件 MCP 使用稳定只读 ID 接入既有审批链，环境值只允许 `${ENV_VAR}`
+引用，公开接口不会返回环境值。能力中心还会发现项目 `.agents/plugins/marketplace.json`、
+兼容 `.claude-plugin/marketplace.json` 及个人 `~/.agents/plugins/marketplace.json`：Git 来源
+解析并记录完整 commit SHA，NPM 来源先解析精确版本、用 `npm pack --ignore-scripts` 下载，
+再校验 registry 的 SHA-512 并以拒绝链接、设备和路径穿越的方式解包。安装通过临时目录
+核验后原子复制，下载来源收据持久化；同一来源的已安装副本若被修改不会伪装为幂等成功，
+新提交或新版本与旧版并存，且仍从“未信任、未启用”开始。
+引用且公开接口永不返回实际值。无同名本地 MCP 的 App 会明确显示需要外部注册连接。
+
+插件生命周期 Hook 使用第二层、按定义哈希绑定的命令信任；插件本身可信不会自动授权其
+Hook。能力中心逐条显示事件、匹配范围、命令、同步/后台模式、超时与当前定义哈希，可独立
+信任和停用。支持 `SessionStart`/`SessionEnd`、`UserPromptSubmit`、`PreToolUse`、
+`PermissionRequest`、`PostToolUse`、`PreCompact`/`PostCompact`、`SubagentStart`/
+`SubagentStop` 和 `Stop`。多个同步匹配项并行运行；后台 Hook 每个会话最多并发 8 个且不能
+批准、拒绝或改写触发操作。Hook 在真实项目目录运行，只收到缩减后的环境；输入、输出、
+超时和上下文均有硬上限，超时或输出超限会终止整个进程树。`PreToolUse` 改写后的参数必须
+重新经过风险、任务/全局权限、审批和动作账本。归档和永久删除只触发一次同步
+`SessionEnd`；执行记录只持久化状态、耗时和输入输出哈希，不保存正文。
 
 Kimi Code 默认保留 CLI 自身的权限确认，不开启自动授权。只有用户明确要求修改项目，
 且工具调用传入 `allow_edits=true` 时才启用 `--auto`；集成不会使用 `--yolo`。

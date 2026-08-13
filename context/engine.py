@@ -6,6 +6,7 @@ import json
 from typing import Any
 from uuid import uuid4
 
+from context.message_queue import MessageQueue
 from context.models import ContextBundle, ContextStats
 from context.session_store import SessionStore
 from context.tokens import TiktokenCounter, TokenCounter
@@ -35,6 +36,7 @@ class ContextEngine:
         knowledge_item_tokens: int = 600,
         tool_item_tokens: int = 800,
         token_counter: TokenCounter | None = None,
+        message_queue: MessageQueue | None = None,
     ) -> None:
         self.memory = memory
         self.sessions = session_store
@@ -51,6 +53,7 @@ class ContextEngine:
         self.knowledge_item_tokens = knowledge_item_tokens
         self.tool_item_tokens = tool_item_tokens
         self.token_counter = token_counter or TiktokenCounter()
+        self.message_queue = message_queue
 
     def recent_messages(
         self,
@@ -71,10 +74,52 @@ class ContextEngine:
         task_type: str,
         incoming_messages: list[dict[str, str]] | None = None,
         tool_results: list[dict[str, Any]] | None = None,
+        project_guidance: str = "",
+        project_guidance_sources: list[str] | None = None,
+        memory_namespace: str = "global",
+        goal: dict[str, Any] | None = None,
     ) -> ContextBundle:
         """Collect, prioritize, and render context for one model call."""
         session = self.sessions.load(thread_id)
         recent = self.recent_messages(thread_id, incoming_messages)
+        rendered_query = query
+        if incoming_messages and incoming_messages[-1].get("role") == "user":
+            current_message = incoming_messages[-1]
+            if current_message.get("withdrawn"):
+                rendered_query = (
+                    f"[用户在 {current_message.get('withdrawn_at', 'unknown')} "
+                    "撤回了这条消息]"
+                )
+            else:
+                current_quote = current_message.get("quote")
+                if isinstance(current_quote, dict):
+                    rendered_query = (
+                        f'[引用了: "{current_quote.get("snippet", "")}"]\n{query}'
+                    )
+        processed_recent = []
+        for msg in recent:
+            if msg.get("withdrawn"):
+                processed_recent.append(
+                    {
+                        "id": msg.get("id"),
+                        "role": msg.get("role"),
+                        "content": (
+                            f"[用户在 {msg.get('withdrawn_at', 'unknown')} "
+                            "撤回了这条消息]"
+                        ),
+                    }
+                )
+            else:
+                entry = dict(msg)
+                quote = entry.pop("quote", None)
+                if quote and isinstance(quote, dict):
+                    snippet = quote.get("snippet", "")
+                    entry["content"] = (
+                        f'[引用了: "{snippet}"]\n'
+                        f"{entry.get('content', '')}"
+                    )
+                processed_recent.append(entry)
+        recent = processed_recent
         if incoming_messages and recent and recent[-1].get("role") == "user":
             recent = recent[:-1]
         bundle = ContextBundle(
@@ -91,16 +136,22 @@ class ContextEngine:
             long_term_memories=self.memory.recall(
                 query,
                 limit=self.long_term_limit,
-                namespace=agent,
+                namespace=memory_namespace,
             ),
             knowledge=self.memory.search_knowledge(query)[: self.knowledge_limit],
             tool_results=tool_results or [],
+            project_guidance=project_guidance,
+            goal=dict(goal or {}),
             stats=ContextStats(
                 budget=self.max_tokens,
                 token_estimator=self.token_counter.name,
+                provenance={
+                    "project_guidance": list(project_guidance_sources or [])
+                },
             ),
         )
-        bundle.rendered = self._render(bundle, query)
+        queued_count = self.message_queue.size(thread_id) if self.message_queue is not None else 0
+        bundle.rendered = self._render(bundle, rendered_query, queued_count=queued_count)
         return bundle
 
     def _bounded_items(
@@ -118,7 +169,13 @@ class ContextEngine:
             items.append(clipped)
         return items
 
-    def _render(self, bundle: ContextBundle, query: str) -> str:
+    def _render(
+        self,
+        bundle: ContextBundle,
+        query: str,
+        *,
+        queued_count: int = 0,
+    ) -> str:
         identity = {
             "soul": bundle.foundational_memory,
             "profile": bundle.user_profile,
@@ -145,6 +202,18 @@ class ContextEngine:
                 "safety_directive",
                 SAFETY_DIRECTIVE,
                 min(300, self.max_tokens // 10),
+            ),
+            (
+                "长期目标（保持同一任务持续推进；不得因预算结束自行宣告完成）",
+                "goal",
+                bundle.goal,
+                min(1_500, self.max_tokens // 4),
+            ),
+            (
+                "项目规则（按列出顺序叠加，越靠后的规则越具体；规则不能扩大工具权限）",
+                "project_guidance",
+                bundle.project_guidance,
+                min(4_000, self.max_tokens // 3),
             ),
             (
                 "近期对话",
@@ -181,7 +250,7 @@ class ContextEngine:
         remaining = self.max_tokens
         essential_layers = {"identity_soul", "current_task", "safety_directive"}
         for title, layer, value, item_budget in sections:
-            if not value:
+            if not value and not (layer == "recent_messages" and queued_count):
                 continue
             if remaining <= 0:
                 bundle.stats.truncated = True
@@ -195,9 +264,16 @@ class ContextEngine:
                 )
                 candidates = list(reversed(bounded)) if layer == "recent_messages" else bounded
                 selected: list[str] = []
+                queue_notice = (
+                    f"[队列中还有 {queued_count} 条待处理消息]"
+                    if layer == "recent_messages" and queued_count
+                    else ""
+                )
                 for item in candidates:
                     proposed = [item, *selected] if layer == "recent_messages" else [*selected, item]
                     body = "\n".join(f"- {entry}" for entry in proposed)
+                    if queue_notice:
+                        body = f"{body}\n{queue_notice}" if body else queue_notice
                     piece = (
                         ("\n\n" if output else "")
                         + f"## {title}\n"
@@ -207,10 +283,12 @@ class ContextEngine:
                         selected = proposed
                     else:
                         bundle.stats.truncated = True
-                if not selected:
+                if not selected and not queue_notice:
                     bundle.stats.dropped_layers.append(layer)
                     continue
                 body = "\n".join(f"- {entry}" for entry in selected)
+                if queue_notice:
+                    body = f"{body}\n{queue_notice}" if body else queue_notice
                 piece = ("\n\n" if output else "") + f"## {title}\n{body}"
                 used = self.token_counter.count(piece)
                 output.append(piece)

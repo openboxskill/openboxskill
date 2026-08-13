@@ -73,3 +73,23 @@ def test_extract_token_usage_handles_cursor_and_cli_shapes():
         "output_tokens": 3,
         "cached_tokens": 0,
     }
+
+
+def test_usage_ledger_keeps_privacy_safe_model_route_evidence(tmp_path):
+    path = tmp_path / "usage.jsonl"
+    UsageManager(path).record(
+        "qwen",
+        "model",
+        success=True,
+        duration_ms=10,
+        model="qwen3.8-max",
+        model_tier="primary",
+        route_reason="active_goal_quality_guard",
+        run_id="run-1",
+    )
+
+    line = path.read_text(encoding="utf-8")
+    assert '"model": "qwen3.8-max"' in line
+    assert '"model_tier": "primary"' in line
+    assert '"route_reason": "active_goal_quality_guard"' in line
+    assert '"run_id": "run-1"' in line

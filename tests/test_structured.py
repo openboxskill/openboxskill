@@ -216,6 +216,63 @@ def test_qwen_decision_model_disables_thinking(monkeypatch):
     assert captured["extra_body"] == {"enable_thinking": False}
 
 
+def test_structured_records_outcome_and_extra_fields(tmp_path):
+    path = tmp_path / "usage.jsonl"
+    runnable = FakeRunnable(
+        {
+            "raw": SimpleNamespace(usage_metadata={"input_tokens": 5, "output_tokens": 2}),
+            "parsed": Decision(label="retry", confidence=0.8),
+            "parsing_error": None,
+        }
+    )
+    model = FakeModel(runnable)
+    model.model_name = "qwen3.6-flash"
+
+    result = asyncio.run(
+        ainvoke_structured(
+            model,
+            Decision,
+            system="system",
+            user="user",
+            usage=UsageManager(path),
+            usage_provider="qwen",
+            usage_kind="verifier_decision",
+            usage_outcome=lambda parsed: parsed.label if parsed is not None else None,
+            usage_extra={"model_tier": "fast", "task_type": "verification"},
+        )
+    )
+
+    assert result is not None
+    event = _usage_events(path)[0]
+    assert event["outcome"] == "retry"
+    assert event["model"] == "qwen3.6-flash"
+    assert event["model_tier"] == "fast"
+    assert event["task_type"] == "verification"
+
+
+def test_structured_failure_records_no_outcome(tmp_path):
+    path = tmp_path / "usage.jsonl"
+    model = FakeModel(FakeRunnable(error=RuntimeError("boom")))
+
+    result = asyncio.run(
+        ainvoke_structured(
+            model,
+            Decision,
+            system="system",
+            user="user",
+            usage=UsageManager(path),
+            usage_provider="qwen",
+            usage_kind="verifier_decision",
+            usage_outcome=lambda parsed: parsed.label if parsed is not None else None,
+        )
+    )
+
+    assert result is None
+    event = _usage_events(path)[0]
+    assert event["success"] is False
+    assert "outcome" not in event
+
+
 def test_structured_module_parses_as_python_311():
     source = (Path(__file__).parents[1] / "core" / "structured.py").read_text(encoding="utf-8")
     ast.parse(source, feature_version=(3, 11))

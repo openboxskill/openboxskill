@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -31,6 +32,20 @@ def test_pyinstaller_artifact_is_versioned_and_bundles_version_source() -> None:
     assert '("pyproject.toml", ".")' in spec
     assert '"tiktoken_ext.openai_public"' in spec
     assert "name=artifact_name" in spec
+
+
+def test_release_package_excludes_private_knowledge_notes() -> None:
+    spec = (ROOT / "Bigbox-AI-Agent.spec").read_text(encoding="utf-8")
+
+    # The whole-directory datas entry leaked gitignored private runtime notes.
+    assert '("memory\\\\knowledge", "memory\\\\knowledge")' not in spec
+    match = re.search(r'_PRIVATE_NOTE = re\.compile\(r"(.+)"\)', spec)
+    assert match is not None
+    pattern = re.compile(match.group(1))
+    assert pattern.match("20260726T165310565998Z-ff6ea35d-手机记录.md")
+    assert pattern.match("20260729T074839791228Z-55c5bef1-green-bottle.md")
+    assert not pattern.match("INDEX.md")
+    assert not pattern.match("architecture.md")
 
 
 def test_first_run_guide_matches_current_release() -> None:

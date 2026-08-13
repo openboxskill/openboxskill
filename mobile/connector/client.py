@@ -21,7 +21,7 @@ from mobile.protocol.envelope import (
     encrypt_payload,
 )
 
-from .bigbox_adapter import BigboxAdapter
+from .bigbox_adapter import BigboxAdapter, LocalApiError
 from .tts import CloudTts
 
 logger = logging.getLogger(__name__)
@@ -236,6 +236,13 @@ class Connector:
             }
         try:
             response_payload = self.bigbox.invoke(request_payload)
+        except LocalApiError as exc:
+            response_payload = {
+                "type": "request_error",
+                "status": exc.status,
+                "code": exc.code,
+                "message": exc.message,
+            }
         except RuntimeError as exc:
             if request_payload.get("type") == "local_voice":
                 text = (

@@ -21,6 +21,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field, create_model
 
 from core.safety.approval import redact_sensitive_text
+from tools.interaction import infer_interaction_spec, set_interaction_spec
 from tools.risk import ToolRisk, set_tool_risk
 
 MAX_TOOL_NAME = 64
@@ -151,6 +152,11 @@ class MCPBridge:
 
     def diagnostics(self) -> dict[str, Any]:
         """Return only non-secret connection state."""
+        interaction_counts = Counter(
+            spec.surface
+            for route in self._routes.values()
+            if (spec := infer_interaction_spec(route.remote_name)) is not None
+        )
         return {
             "backend": "mcp",
             "status": "ready" if self._connections else "unavailable",
@@ -166,6 +172,7 @@ class MCPBridge:
                 for server in self.servers
             ],
             "tools": len(self._routes),
+            "interactions": dict(interaction_counts),
         }
 
     def close(self) -> bool:
@@ -516,7 +523,7 @@ class MCPBridge:
             server.get("read_only_tools") or []
         )
         allow_without_approval = read_only and not self.require_approval
-        return set_tool_risk(
+        tool = set_tool_risk(
             tool,
             ToolRisk(
                 "read" if allow_without_approval else "execute",
@@ -525,6 +532,8 @@ class MCPBridge:
                 external_side_effect=True,
             ),
         )
+        interaction = infer_interaction_spec(route.remote_name)
+        return set_interaction_spec(tool, interaction) if interaction else tool
 
     @classmethod
     def _schema_model(

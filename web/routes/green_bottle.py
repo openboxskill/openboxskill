@@ -23,7 +23,7 @@ def create_green_bottle_router(services: AppServices) -> APIRouter:
     container = services.container
 
     def active_run_count() -> int:
-        return int(container.diagnostics()["active_leases"])
+        return int(container.diagnostics()["active_execution_leases"])
 
     @router.post("/api/green-bottle/diagnose")
     def diagnose(

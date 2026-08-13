@@ -13,6 +13,7 @@ from core import graph as graph_module
 from core.agent import BaseAgent
 from core.graph import build_graph
 from core.router import LLMRouteDecision
+from core.subagent_runtime import current_subagent_context
 
 
 def _result(self, request, task_type, *, denied=False):
@@ -41,7 +42,7 @@ def _result(self, request, task_type, *, denied=False):
     }
 
 
-def test_independent_deliverables_run_sequentially_and_checkpoint_index(
+def test_independent_deliverables_run_concurrently_and_checkpoint_index(
     monkeypatch,
     tmp_path,
 ):
@@ -93,12 +94,12 @@ def test_independent_deliverables_run_sequentially_and_checkpoint_index(
             for event in events
             if event["type"] in {"subtask_started", "subtask_finished"}
         ]
-        assert lifecycle == [
-            ("subtask_started", 0),
-            ("subtask_finished", 0),
-            ("subtask_started", 1),
-            ("subtask_finished", 1),
-        ]
+        assert [index for event, index in lifecycle if event == "subtask_started"] == [0, 1]
+        assert [index for event, index in lifecycle if event == "subtask_finished"] == [0, 1]
+        for index in (0, 1):
+            assert lifecycle.index(("subtask_started", index)) < lifecycle.index(
+                ("subtask_finished", index)
+            )
         assert any(event["type"] == "subtasks_synthesized" for event in events)
         usage = [
             json.loads(line)
@@ -239,7 +240,11 @@ def test_simple_online_request_adds_only_router_shadow_decision(
             assert include_raw is True
             return Runnable()
 
-    monkeypatch.setattr(graph_module, "create_chat_model", lambda _settings: None)
+    monkeypatch.setattr(
+        graph_module,
+        "create_chat_model_candidates",
+        lambda _settings: [],
+    )
     monkeypatch.setattr(
         graph_module,
         "create_decision_model",
@@ -262,5 +267,125 @@ def test_simple_online_request_adds_only_router_shadow_decision(
         assert state["route_observation"]["configured_mode"] == "shadow"
         assert [event["kind"] for event in events] == ["router_decision"]
         assert schemas == [LLMRouteDecision]
+    finally:
+        runtime.shutdown()
+
+
+def test_child_dynamically_spawns_sibling_and_parent_executes_it(monkeypatch, tmp_path):
+    calls = []
+
+    async def fake_arun(self, request, task_type, *args, **kwargs):
+        calls.append(request)
+        context = current_subagent_context()
+        if len(calls) == 1:
+            runtime.subagent_store.spawn_dynamic(
+                thread_id=context.thread_id,
+                parent_run_id=context.parent_run_id,
+                sender_subagent_id=context.sender_subagent_id,
+                agent="knowledge_agent",
+                task_type="research",
+                request="动态查证依赖",
+                authority=context.authority,
+                max_per_run=runtime.subagent_max_per_run,
+            )
+        return _result(self, request, task_type)
+
+    monkeypatch.setattr(BaseAgent, "arun", fake_arun)
+    runtime = build_graph(
+        Settings(
+            _env_file=None, llm_provider="local",
+            bigbox_memory_dir=tmp_path / "data", subagent_max_per_run=4,
+        )
+    )
+    try:
+        state = runtime.invoke(
+            "写一篇产品文章，同时分析 Python 代码风险",
+            thread_id="dynamic", run_id="run",
+        )
+        assert "动态查证依赖" in calls
+        assert len(state["subtasks"]) == 3
+        dynamic = next(item for item in state["subtasks"] if item["request"] == "动态查证依赖")
+        assert dynamic["status"] == "complete"
+        assert runtime.subagent_store.get(dynamic["subagent_id"])["spawn_kind"] == "dynamic"
+    finally:
+        runtime.shutdown()
+
+
+def test_verified_child_checkpoint_finishes_without_repeating_agent(monkeypatch, tmp_path):
+    calls = []
+
+    async def fake_arun(self, request, task_type, *args, **kwargs):
+        calls.append(request)
+        return _result(self, request, task_type)
+
+    monkeypatch.setattr(BaseAgent, "arun", fake_arun)
+    settings = Settings(
+        _env_file=None, llm_provider="local", bigbox_memory_dir=tmp_path / "data"
+    )
+    runtime = build_graph(settings)
+    original_save = runtime.subagent_store.save_checkpoint
+    crashed = False
+
+    def crash_after_checkpoint(subagent_id, checkpoint, **kwargs):
+        nonlocal crashed
+        saved = original_save(subagent_id, checkpoint, **kwargs)
+        if not crashed and checkpoint.get("phase") == "verified":
+            crashed = True
+            raise RuntimeError("process stopped after verified checkpoint")
+        return saved
+
+    runtime.subagent_store.save_checkpoint = crash_after_checkpoint
+    with pytest.raises(RuntimeError, match="process stopped"):
+        runtime.invoke(
+            "写一篇产品文章，同时分析 Python 代码风险",
+            thread_id="child-recovery", run_id="run",
+        )
+    interrupted_request = calls[0]
+    first_count = calls.count(interrupted_request)
+    runtime.subagent_store.save_checkpoint = original_save
+    runtime.shutdown()
+
+    recovered = build_graph(settings)
+    try:
+        state = recovered.invoke(
+            "写一篇产品文章，同时分析 Python 代码风险",
+            thread_id="child-recovery", run_id="run",
+        )
+        assert calls.count(interrupted_request) == first_count
+        assert state["final_result"]["status"] == "success"
+    finally:
+        recovered.shutdown()
+
+
+def test_single_specialist_can_spawn_first_dynamic_child(monkeypatch, tmp_path):
+    calls = []
+
+    async def fake_arun(self, request, task_type, *args, **kwargs):
+        calls.append(request)
+        context = current_subagent_context()
+        if request == "分析项目风险":
+            runtime.subagent_store.spawn_dynamic(
+                thread_id=context.thread_id,
+                parent_run_id=context.parent_run_id,
+                sender_subagent_id=context.sender_subagent_id,
+                agent="knowledge_agent",
+                task_type="research",
+                request="补充查证风险依据",
+                authority=context.authority,
+                max_per_run=runtime.subagent_max_per_run,
+            )
+        return _result(self, request, task_type)
+
+    monkeypatch.setattr(BaseAgent, "arun", fake_arun)
+    runtime = build_graph(
+        Settings(
+            _env_file=None, llm_provider="local", bigbox_memory_dir=tmp_path / "data"
+        )
+    )
+    try:
+        state = runtime.invoke("分析项目风险", thread_id="single-dynamic", run_id="run")
+        assert calls == ["分析项目风险", "补充查证风险依据"]
+        assert state["final_result"]["status"] == "success"
+        assert len(state["subtasks"]) == 2
     finally:
         runtime.shutdown()

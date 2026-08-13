@@ -17,6 +17,43 @@ def test_qwen_is_preferred_in_auto_mode():
     assert settings.active_provider == "qwen"
 
 
+def test_auto_builds_qwen_then_openai_operational_candidates(monkeypatch):
+    built = []
+
+    def fake_chat_openai(**kwargs):
+        model = SimpleNamespace(configuration=kwargs)
+        built.append(model)
+        return model
+
+    monkeypatch.setattr(agent_module, "ChatOpenAI", fake_chat_openai)
+    settings = Settings(
+        _env_file=None,
+        llm_provider="auto",
+        qwen_api_key="qwen-key",
+        openai_api_key="openai-key",
+    )
+
+    candidates = agent_module.create_chat_model_candidates(settings)
+
+    assert [provider for provider, _model in candidates] == ["qwen", "openai"]
+    assert built[0].configuration["base_url"].endswith("/compatible-mode/v1")
+    assert "base_url" not in built[1].configuration
+
+
+def test_explicit_qwen_mode_does_not_cross_to_openai(monkeypatch):
+    monkeypatch.setattr(agent_module, "ChatOpenAI", lambda **kwargs: kwargs)
+    settings = Settings(
+        _env_file=None,
+        llm_provider="qwen",
+        qwen_api_key="qwen-key",
+        openai_api_key="openai-key",
+    )
+
+    assert [
+        provider for provider, _model in agent_module.create_chat_model_candidates(settings)
+    ] == ["qwen"]
+
+
 def test_qwen_model_uses_token_plan_endpoint(monkeypatch):
     captured = {}
 
@@ -29,16 +66,36 @@ def test_qwen_model_uses_token_plan_endpoint(monkeypatch):
         _env_file=None,
         llm_provider="qwen",
         qwen_api_key="test-key",
-        qwen_model="qwen3.8-max-preview",
+        qwen_model="qwen3.8-max",
     )
 
     model = agent_module.create_chat_model(settings)
 
     assert model is not None
-    assert captured["model"] == "qwen3.8-max-preview"
+    assert captured["model"] == "qwen3.8-max"
     assert captured["base_url"].endswith("/compatible-mode/v1")
     assert captured["extra_body"]["enable_thinking"] is True
     assert captured["extra_body"]["reasoning_effort"] == "medium"
+
+
+def test_qwen_fast_model_uses_decision_model_without_thinking(monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr(
+        agent_module,
+        "ChatOpenAI",
+        lambda **kwargs: captured.update(kwargs) or object(),
+    )
+    settings = Settings(
+        _env_file=None,
+        llm_provider="qwen",
+        qwen_api_key="test-key",
+        qwen_decision_model="qwen3.6-flash",
+    )
+
+    assert agent_module.create_fast_chat_model(settings) is not None
+    assert captured["model"] == "qwen3.6-flash"
+    assert captured["extra_body"] == {"enable_thinking": False}
 
 
 def test_installed_chat_openai_accepts_qwen_configuration():
@@ -51,7 +108,7 @@ def test_installed_chat_openai_accepts_qwen_configuration():
     model = agent_module.create_chat_model(settings)
 
     assert model is not None
-    assert model.model_name == "qwen3.8-max-preview"
+    assert model.model_name == "qwen3.8-max"
     assert str(model.openai_api_base).endswith("/compatible-mode/v1")
 
 
@@ -126,3 +183,39 @@ def test_agent_receives_recent_conversation_context():
     prompt = model.messages[1].content
     assert "user: 写一个品牌故事" in prompt
     assert "assistant: 故事第一版" in prompt
+
+
+def test_agent_executes_with_selected_fast_model():
+    class Model:
+        def __init__(self, content):
+            self.content = content
+            self.calls = 0
+
+        async def ainvoke(self, _messages):
+            self.calls += 1
+            return SimpleNamespace(
+                content=self.content,
+                tool_calls=[],
+                response_metadata={},
+                usage_metadata={},
+            )
+
+    primary = Model("primary")
+    fast = Model("fast")
+    agent = CreativeAgent(model=primary, model_provider="qwen")
+    agent.fast_model = fast
+
+    result = agent.run(
+        "写一句话",
+        "writing",
+        model_selection={
+            "tier": "fast",
+            "model": "qwen3.6-flash",
+            "reason_code": "balanced_eligible",
+        },
+    )
+
+    assert result["result"] == "fast"
+    assert result["model_selection"]["tier"] == "fast"
+    assert fast.calls == 1
+    assert primary.calls == 0

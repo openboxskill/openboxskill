@@ -63,6 +63,7 @@ class AdaptiveRouter:
         request: str,
         recent_context: list[dict[str, str]] | None = None,
     ) -> RouteOutcome:
+        action_route = self.rule_router.action_intent_route(request)
         rule = self.rule_router.route_with_context(request, recent_context)
         if self.mode == "rule" or self.decision_model is None:
             reason = "local_or_unavailable" if self.mode != "rule" else ""
@@ -75,6 +76,17 @@ class AdaptiveRouter:
                 effective_mode="rule",
                 agreement=None,
                 fallback_reason=reason,
+            )
+        if action_route is not None and self.mode == "llm":
+            return RouteOutcome(
+                selected=action_route,
+                rule=rule,
+                llm=None,
+                llm_confidence=None,
+                configured_mode=self.mode,
+                effective_mode="rule",
+                agreement=None,
+                fallback_reason="action_intent_guard",
             )
 
         llm_result = await ainvoke_structured(
@@ -114,14 +126,22 @@ class AdaptiveRouter:
             llm_result.reason,
         )
         agreement = llm.task_type == rule.task_type
-        use_llm = self.mode == "llm" and llm_result.confidence >= self.confidence_floor
+        use_llm = (
+            self.mode == "llm"
+            and llm_result.confidence >= self.confidence_floor
+            and action_route is None
+        )
         return RouteOutcome(
-            selected=llm if use_llm else rule,
+            selected=action_route or (llm if use_llm else rule),
             rule=rule,
             llm=llm,
             llm_confidence=llm_result.confidence,
             configured_mode=self.mode,
             effective_mode="llm" if use_llm else "rule",
             agreement=agreement,
-            fallback_reason=("low_confidence" if self.mode == "llm" and not use_llm else ""),
+            fallback_reason=(
+                "low_confidence"
+                if self.mode == "llm" and not use_llm
+                else ""
+            ),
         )

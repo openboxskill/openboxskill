@@ -119,6 +119,39 @@ def test_mempalace_search_uses_official_python_api(monkeypatch, tmp_path):
     assert results[0]["requested_by"] == "creative_agent"
 
 
+def test_project_memory_uses_separate_wing_and_searches_global_plus_project(
+    monkeypatch,
+    tmp_path,
+):
+    backend = MemPalaceMemory(
+        wing="bigbox-personal",
+        inbox_dir=tmp_path / "inbox",
+        outbox_dir=tmp_path / "outbox",
+        background_ingest=False,
+    )
+    backend.archive(
+        _USER_SUBSTANTIVE,
+        "work_agent",
+        {"result": _AGENT_SUBSTANTIVE},
+        metadata={"memory_id": "mem_project", "scope": "project", "project_id": "abc123"},
+    )
+    event = json.loads(next((tmp_path / "outbox").glob("*.json")).read_text("utf-8"))
+    calls = []
+
+    def search_wing(_query, *, wing, limit):
+        calls.append((wing, limit))
+        return [{"text": wing}]
+
+    monkeypatch.setattr(backend, "_search_wing", search_wing)
+    results = backend.search("约定", limit=5, namespace="project:abc123")
+
+    assert event["wing"] == "bigbox-personal-project-abc123"
+    assert event["memory_id"] == "mem_project"
+    assert calls == [("bigbox-personal", 5), ("bigbox-personal-project-abc123", 5)]
+    assert [item["scope"] for item in results] == ["global", "project"]
+    assert results[1]["project_id"] == "abc123"
+
+
 def test_outbox_is_durable_idempotent_and_reports_health(monkeypatch, tmp_path):
     backend = MemPalaceMemory(
         wing="bigbox-personal",

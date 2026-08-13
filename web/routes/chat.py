@@ -1,9 +1,8 @@
-"""Chat, AG-UI, run-control, and approval routes."""
+"""Chat and AG-UI streaming routes."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
 from threading import Event
 from typing import Any
 from uuid import uuid4
@@ -16,13 +15,14 @@ from ag_ui.core import (
     StateSnapshotEvent,
 )
 from ag_ui.encoder import EventEncoder
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from context.message_queue import MessageQueueMutationBusy
 from core.execution.cancellation import AgentRunCancelled
 from core.safety.approval import ApprovalBroker
 from web.dependencies import AppServices, _latest_user_text, _plain_messages, _serialize_state
-from web.schemas import ApprovalDecisionRequest, ChatRequest
+from web.schemas import ChatRequest, QueueChatRequest
 from web.sse import SseEventBuffer, encode_graph_event
 
 
@@ -32,39 +32,97 @@ def create_chat_router(services: AppServices) -> APIRouter:
     attachment_store = services.attachment_store
     project_catalog = services.project_catalog
     run_registry = services.run_registry
+    message_queue = services.message_queue
 
-    @router.post("/api/chat")
-    async def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
+    async def invoke_chat_message(
+        *,
+        thread_id: str,
+        message: str,
+        attachment_ids: list[str],
+        project_context: dict[str, Any] | None = None,
+        quote: dict[str, Any] | None = None,
+        queued_at: str | None = None,
+    ) -> dict[str, Any]:
         lease = None
         try:
-            prepared_attachments = attachment_store.prepare(payload.attachment_ids[:8])
-            project_context = project_catalog.normalize_context(payload.project_context)
-            lease = await request.app.state.container.acquire_runtime()
+            prepared_attachments = attachment_store.prepare(attachment_ids[:8])
+            normalized_project_context = project_catalog.normalize_context(project_context)
+            lease = await services.container.acquire_runtime()
             runtime = lease.runtime
-            incoming_message = {
+            profile_default = services.project_profiles.configured_mode_for_context(
+                normalized_project_context
+            )
+            profile_project_path = normalized_project_context.get("source_project_path") or (
+                normalized_project_context.get("project_path")
+            )
+            session_state = runtime.context_engine.sessions.resolve_collaboration_mode(
+                thread_id,
+                project_default=profile_default,
+                project_path=profile_project_path,
+            )
+            collaboration_mode = session_state["metadata"]["collaboration_mode"]
+            task_permissions = session_state["metadata"].get("task_permissions")
+            user_input = message.strip()
+            if not user_input and prepared_attachments:
+                user_input = "请分析这些附件。"
+            incoming_message: dict[str, Any] = {
                 "id": str(uuid4()),
                 "role": "user",
-                "content": payload.message.strip(),
+                "content": user_input,
             }
+            if quote is not None:
+                incoming_message["quote"] = quote
+            if queued_at is not None:
+                incoming_message["queued_at"] = queued_at
             runtime.context_engine.sessions.merge_and_save(
-                payload.thread_id,
+                thread_id,
                 [incoming_message],
                 {
                     "task_type": "pending",
                     "agent": None,
-                    "project_context": project_context,
+                    "project_context": normalized_project_context,
+                    "collaboration_mode": collaboration_mode,
                 },
             )
-            state = await runtime.ainvoke(
-                payload.message.strip(),
-                thread_id=payload.thread_id,
+            return await runtime.ainvoke(
+                user_input,
+                thread_id=thread_id,
                 incoming_messages=[incoming_message],
                 attachments=prepared_attachments,
-                project_context=project_context,
+                project_context=normalized_project_context,
                 approval_broker=ApprovalBroker(
                     timeout_seconds=settings.approval_timeout_seconds,
                     mode="auto_deny",
                 ),
+                collaboration_mode=collaboration_mode,
+                task_permissions=task_permissions,
+            )
+        finally:
+            if lease is not None:
+                await services.container.release_runtime(lease)
+
+    async def drain_after_run(thread_id: str) -> None:
+        await services.container.drain_message_queue(thread_id)
+
+    services.container.set_queued_message_handler(invoke_chat_message)
+
+    @router.post("/api/chat")
+    async def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
+        del request
+        try:
+            message_queue.begin_run(payload.thread_id)
+        except MessageQueueMutationBusy as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Task lifecycle metadata is being changed; retry shortly",
+            ) from exc
+        try:
+            state = await invoke_chat_message(
+                thread_id=payload.thread_id,
+                message=payload.message,
+                attachment_ids=payload.attachment_ids,
+                project_context=payload.project_context,
+                quote=None if payload.quote is None else payload.quote.model_dump(),
             )
             return _serialize_state(state)
         except ValueError as exc:
@@ -75,8 +133,63 @@ def create_chat_router(services: AppServices) -> APIRouter:
                 detail=f"Agent workflow failed: {type(exc).__name__}",
             ) from exc
         finally:
-            if lease is not None:
-                await request.app.state.container.release_runtime(lease)
+            await drain_after_run(payload.thread_id)
+
+    @router.post("/api/chat/queue")
+    async def queue_chat(payload: QueueChatRequest) -> dict[str, Any]:
+        attachment_ids = payload.attachments or []
+        if not payload.message.strip() and not attachment_ids:
+            raise HTTPException(
+                status_code=422,
+                detail="A user message or attachment is required",
+            )
+        queued_message: dict[str, Any] = {
+            "session_id": payload.session_id,
+            "message": payload.message,
+            "attachments": attachment_ids,
+        }
+        if not message_queue.begin_run_if_idle(payload.session_id):
+            try:
+                position = message_queue.enqueue(payload.session_id, queued_message)
+            except MessageQueueMutationBusy as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Task lifecycle metadata is being changed; retry shortly",
+                ) from exc
+            return {
+                "status": "queued",
+                "position": position,
+                "queued_at": queued_message["queued_at"],
+            }
+        try:
+            state = await invoke_chat_message(
+                thread_id=payload.session_id,
+                message=payload.message,
+                attachment_ids=attachment_ids,
+            )
+            return _serialize_state(state)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Agent workflow failed: {type(exc).__name__}",
+            ) from exc
+        finally:
+            await drain_after_run(payload.session_id)
+
+    @router.get("/api/chat/queue/{thread_id}")
+    def get_chat_queue(thread_id: str) -> dict[str, Any]:
+        queued = message_queue.peek(thread_id)
+        if not queued:
+            raise HTTPException(status_code=404, detail="Message queue not found")
+        return {"queued": queued, "count": len(queued)}
+
+    @router.delete("/api/chat/queue/{thread_id}")
+    def clear_chat_queue(thread_id: str) -> dict[str, int]:
+        if message_queue.size(thread_id) == 0:
+            raise HTTPException(status_code=404, detail="Message queue not found")
+        return {"cleared": message_queue.clear(thread_id)}
 
     @router.post("/api/ag-ui")
     def ag_ui_stream(
@@ -84,6 +197,11 @@ def create_chat_router(services: AppServices) -> APIRouter:
         request: Request,
     ) -> StreamingResponse:
         """Run Bigbox through the standard AG-UI SSE event protocol."""
+        if message_queue.is_mutating(payload.thread_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Task lifecycle metadata is being changed; retry shortly",
+            )
         user_input = _latest_user_text(payload)
         attachment_ids = [str(item) for item in (payload.state or {}).get("attachment_ids", [])][:8]
         try:
@@ -108,6 +226,7 @@ def create_chat_router(services: AppServices) -> APIRouter:
         incoming_messages = _plain_messages(payload)
 
         async def event_stream():
+            message_queue.begin_run(payload.thread_id)
             cancellation_event = Event()
             lease = None
             runtime = None
@@ -116,6 +235,19 @@ def create_chat_router(services: AppServices) -> APIRouter:
             try:
                 lease = await services.container.acquire_runtime()
                 runtime = lease.runtime
+                profile_default = services.project_profiles.configured_mode_for_context(
+                    project_context
+                )
+                profile_project_path = project_context.get("source_project_path") or (
+                    project_context.get("project_path")
+                )
+                session_state = runtime.context_engine.sessions.resolve_collaboration_mode(
+                        payload.thread_id,
+                        project_default=profile_default,
+                        project_path=profile_project_path,
+                    )
+                collaboration_mode = session_state["metadata"]["collaboration_mode"]
+                task_permissions = session_state["metadata"].get("task_permissions")
                 run_registry.register(
                     payload.run_id,
                     cancellation_event,
@@ -145,6 +277,8 @@ def create_chat_router(services: AppServices) -> APIRouter:
                             incoming_messages=incoming_messages,
                             attachments=prepared_attachments,
                             project_context=project_context,
+                            collaboration_mode=collaboration_mode,
+                            task_permissions=task_permissions,
                             progress_callback=enqueue_progress,
                             cancellation_event=cancellation_event,
                             run_id=payload.run_id,
@@ -238,6 +372,7 @@ def create_chat_router(services: AppServices) -> APIRouter:
                     run_registry.pop(payload.run_id)
                 if lease is not None:
                     await services.container.release_runtime(lease)
+                await drain_after_run(payload.thread_id)
 
         return StreamingResponse(
             event_stream(),
@@ -247,89 +382,5 @@ def create_chat_router(services: AppServices) -> APIRouter:
                 "X-Accel-Buffering": "no",
             },
         )
-
-    @router.post("/api/runs/{run_id}/stop")
-    def stop_run(run_id: str) -> dict[str, Any]:
-        """Request cooperative cancellation for one active AG-UI run."""
-        if not run_registry.cancel(run_id):
-            raise HTTPException(status_code=404, detail="Active run not found")
-        runtime = run_registry.runtime_for(run_id) or services.container.runtime
-        request_broker = runtime.approval_broker
-        request_broker.cancel_run(run_id)
-        return {"status": "stopping", "run_id": run_id}
-
-    @router.get("/api/runs/{run_id}")
-    async def run_status(run_id: str, request: Request) -> dict[str, Any]:
-        """Return durable run status without exposing checkpoint payloads."""
-        runtime = run_registry.runtime_for(run_id) or services.container.runtime
-        status = await runtime.checkpoints.get_status_by_run_id(run_id)
-        if status is None:
-            raise HTTPException(status_code=404, detail="Run not found")
-        if runtime.approval_broker.pending(run_id):
-            status["status"] = "waiting"
-        return status
-
-    @router.get("/api/approvals")
-    def approvals(
-        request: Request,
-        run_id: str | None = Query(default=None, max_length=200),
-    ) -> dict[str, Any]:
-        """Return only approvals still pending in this process."""
-        if run_id is not None:
-            runtime = run_registry.runtime_for(run_id) or services.container.runtime
-            brokers = [runtime.approval_broker]
-        else:
-            runtimes = [services.container.runtime, *run_registry.active_runtimes()]
-            brokers = []
-            seen: set[int] = set()
-            for runtime in runtimes:
-                broker = runtime.approval_broker
-                if id(broker) in seen:
-                    continue
-                seen.add(id(broker))
-                brokers.append(broker)
-        items = [
-            asdict(item)
-            for broker in brokers
-            for item in broker.pending(run_id)
-        ]
-        return {
-            "pending": items,
-            "count": len(items),
-            "persistence": "process_only",
-        }
-
-    @router.post("/api/runs/{run_id}/approvals/{approval_id}")
-    def resolve_approval(
-        run_id: str,
-        approval_id: str,
-        payload: ApprovalDecisionRequest,
-        request: Request,
-    ) -> dict[str, Any]:
-        """Resolve a pending approval with run ownership and conflict checks."""
-        runtime = run_registry.runtime_for(run_id) or services.container.runtime
-        broker = runtime.approval_broker
-        status = broker.resolve_for_run(
-            approval_id,
-            run_id,
-            payload.approved,
-        )
-        if status in {"not_found", "ended"}:
-            raise HTTPException(
-                status_code=404,
-                detail="Pending approval not found for this run",
-            )
-        if status == "conflict":
-            raise HTTPException(
-                status_code=409,
-                detail="Approval was already resolved differently",
-            )
-        return {
-            "ok": True,
-            "status": status,
-            "run_id": run_id,
-            "approval_id": approval_id,
-            "decision": "approved" if payload.approved else "denied",
-        }
 
     return router

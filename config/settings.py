@@ -27,15 +27,23 @@ class Settings(BaseSettings):
     llm_provider: Literal["auto", "qwen", "openai", "local"] = "auto"
     qwen_api_key: str | None = None
     qwen_base_url: str = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
-    qwen_model: str = "qwen3.8-max-preview"
+    qwen_model: str = "qwen3.8-max"
     qwen_decision_model: str = "qwen3.6-flash"
+    model_routing_mode: Literal["quality", "balanced", "performance"] = "balanced"
+    model_routing_long_context_ratio: float = Field(default=0.65, ge=0.1, le=1.0)
     qwen_reasoning_effort: Literal["low", "medium", "xhigh"] = "medium"
     qwen_temperature: float = Field(default=0.6, ge=0.6, le=2.0)
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
     openai_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    provider_circuit_half_open_lease_seconds: int = Field(default=30, ge=5, le=300)
     bigbox_memory_dir: Path = Path("memory/data")
     usage_log_path: Path = Path("logs/usage.jsonl")
+    usage_log_max_bytes: int = Field(
+        default=8 * 1024 * 1024,
+        ge=64 * 1024,
+        le=1024 * 1024 * 1024,
+    )
     context_max_tokens: int = Field(default=8_000, ge=500, le=120_000)
     context_recent_item_tokens: int = Field(default=400, ge=50, le=8_000)
     context_memory_item_tokens: int = Field(default=300, ge=50, le=8_000)
@@ -74,6 +82,11 @@ class Settings(BaseSettings):
     n8n_webhook_url: str | None = None
     n8n_api_key: str | None = None
     agent_workspace: Path = Path(".")
+    managed_worktree_root: Path | None = None
+    managed_permission_policy_path: Path | None = None
+    managed_hook_config_path: Path | None = None
+    subagent_max_concurrency: int = Field(default=2, ge=1, le=4)
+    subagent_max_per_run: int = Field(default=8, ge=1, le=20)
     enable_command_tools: bool = True
     enable_codex_tool: bool = True
     enable_factory_tool: bool = True
@@ -87,15 +100,25 @@ class Settings(BaseSettings):
     mcp_connect_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     mcp_call_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
     mcp_require_approval: bool = True
+    interaction_driver_package_root: Path | None = None
     cursor_api_key: str | None = None
     cursor_base_url: str = "https://api.cursor.com"
     cursor_model: str | None = None
     approval_timeout_seconds: float = Field(default=120.0, ge=5.0, le=3600.0)
     approval_mode: Literal["gate", "auto_deny"] = "gate"
+    org_remote_enabled: bool = False
+    org_remote_base_url: str | None = None
+    org_remote_recipient_public_key: str | None = None
+    org_remote_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     checkpoint_enabled: bool = True
     action_ledger_enabled: bool = True
     checkpoint_retention_days: int = Field(default=14, ge=1, le=365)
     checkpoint_keep_runs_per_thread: int = Field(default=20, ge=1, le=500)
+    goal_continuation_enabled: bool = True
+    goal_continuation_poll_seconds: float = Field(default=2.0, ge=0.1, le=60.0)
+    goal_continuation_delay_seconds: float = Field(default=1.0, ge=0.1, le=300.0)
+    goal_continuation_busy_delay_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
+    goal_continuation_lease_seconds: float = Field(default=300.0, ge=10.0, le=3600.0)
     router_mode: Literal["rule", "shadow", "llm"] = "shadow"
     router_confidence_floor: float = Field(default=0.60, ge=0.0, le=1.0)
     decision_timeout_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
@@ -145,6 +168,14 @@ class Settings(BaseSettings):
         if self.openai_api_key:
             return "openai"
         return "local"
+
+    @property
+    def resolved_managed_worktree_root(self) -> Path:
+        """Keep app-owned worktrees outside ordinary project checkouts by default."""
+        configured = self.managed_worktree_root
+        if configured is not None:
+            return configured.expanduser().resolve()
+        return (Path.home() / ".bigbox" / "worktrees").resolve()
 
 
 @lru_cache(maxsize=1)

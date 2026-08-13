@@ -10,6 +10,25 @@ def test_coding_change_plan_requires_tools_and_retries():
     assert "run_project_command" in plan["evidence_tools"]
 
 
+def test_persistent_behavior_change_requires_write_evidence():
+    plan = build_execution_plan(
+        "按照这篇文章调整一下我们的对话的AI味，还有各种输出文字都要注意",
+        "coding",
+    )
+
+    assert plan["requires_tools"] is True
+    assert "write_workspace_file" in plan["evidence_tools"]
+    decision = verify_execution(
+        plan,
+        {
+            "mode": "qwen",
+            "tool_trace": [{"name": "read_workspace_file", "success": True}],
+        },
+        1,
+    )
+    assert decision["status"] == "retry"
+
+
 def test_conversation_plan_does_not_force_tools():
     plan = build_execution_plan("我刚刚到家", "conversation")
 

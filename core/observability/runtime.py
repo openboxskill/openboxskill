@@ -6,6 +6,7 @@ from collections.abc import Callable
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Lock
 from typing import Any
 
@@ -53,6 +54,7 @@ class RunContext:
     checkpoint_thread_id: str
     event_emitter: RunEventEmitter
     approval_broker: ApprovalBroker | None
+    working_directory: Path | None = None
 
     @property
     def progress_callback(self) -> Callable[[dict[str, Any]], None]:

@@ -17,6 +17,7 @@ class ContextStats:
     layer_tokens: dict[str, int] = field(default_factory=dict)
     dropped_layers: list[str] = field(default_factory=list)
     token_estimator: str = "unknown"
+    provenance: dict[str, list[str]] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -27,6 +28,7 @@ class ContextStats:
             "layer_tokens": self.layer_tokens,
             "dropped_layers": self.dropped_layers,
             "token_estimator": self.token_estimator,
+            "provenance": self.provenance,
         }
 
 
@@ -43,5 +45,7 @@ class ContextBundle:
     long_term_memories: list[dict[str, Any]] = field(default_factory=list)
     knowledge: list[dict[str, str]] = field(default_factory=list)
     tool_results: list[dict[str, Any]] = field(default_factory=list)
+    project_guidance: str = ""
+    goal: dict[str, Any] = field(default_factory=dict)
     rendered: str = ""
     stats: ContextStats = field(default_factory=lambda: ContextStats(budget=0))

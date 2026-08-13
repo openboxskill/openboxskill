@@ -20,7 +20,7 @@ SERVER_STARTUP_TIMEOUT_SECONDS = 30.0
 SERVER_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
 
-def _ensure_single_instance() -> None:
+def _ensure_single_instance(*, activate_window: bool = True) -> None:
     if sys.platform != "win32":
         return
 
@@ -30,11 +30,22 @@ def _ensure_single_instance() -> None:
     user32 = ctypes.windll.user32
     kernel32.CreateMutexW(None, False, "Bigbox-AI-Agent-SingleInstance")
     if kernel32.GetLastError() == 183:
-        window = user32.FindWindowW(None, "Bigbox AI Agent")
-        if window:
+        window = user32.FindWindowW(None, "Bigbox AI Agent") if activate_window else None
+        if activate_window and window:
             user32.ShowWindow(window, 9)
             user32.SetForegroundWindow(window)
         sys.exit(0)
+
+
+def acquire_background_instance() -> bool:
+    """Own the same Windows mutex without activating an existing desktop window."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW(None, False, "Bigbox-AI-Agent-SingleInstance")
+    return kernel32.GetLastError() != 183
 
 
 def _connector_config_path() -> Path:

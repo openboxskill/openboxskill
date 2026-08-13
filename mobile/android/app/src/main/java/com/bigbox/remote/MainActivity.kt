@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -106,9 +107,51 @@ data class ChatMessage(
 
 data class ProjectOption(
     val name: String,
-    val path: String,
     val kind: String,
+    val projectId: String,
+    val projectHostId: String,
+    val portableKey: String,
 )
+
+data class TaskOption(
+    val threadId: String,
+    val title: String,
+    val updatedAt: String,
+    val projectName: String,
+    val pinned: Boolean,
+    val archived: Boolean,
+    val collaborationMode: String,
+)
+
+data class ProjectMoveReview(
+    val threadId: String,
+    val expectedUpdatedAt: String,
+    val targetName: String,
+    val targetProjectId: String,
+    val targetProjectHostId: String,
+    val targetPortableKey: String,
+    val unbind: Boolean,
+    val goalObjective: String?,
+    val automationCount: Int,
+    val worktreeCount: Int,
+    val semanticRestartGoal: Boolean,
+    val retargetAutomations: Boolean,
+    val removeCleanWorktrees: Boolean,
+    val hasUnsafeBlockers: Boolean,
+)
+
+internal const val TASK_PROJECT_MOVE_PREVIEW = "task_project_move_preview"
+internal const val TASK_PROJECT_MOVE_EXECUTE = "task_project_move_execute"
+
+internal fun mobileProjectReference(project: ProjectOption): Map<String, String> =
+    buildMap {
+        put("project_id", project.projectId)
+        put("project_host_id", project.projectHostId)
+        if (project.portableKey.isNotBlank()) put("portable_key", project.portableKey)
+    }
+
+internal fun projectMoveId(uuid: String): String =
+    "project_move_${uuid.replace("-", "")}"
 
 data class ProjectTreeEntry(
     val name: String,
@@ -272,8 +315,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     var latestAudioId by mutableStateOf("")
     var quotedMessage by mutableStateOf<ChatMessage?>(null)
     var selectedProject by mutableStateOf<ProjectOption?>(null)
+    var selectedTask by mutableStateOf<TaskOption?>(null)
+    var projectMoveReview by mutableStateOf<ProjectMoveReview?>(null)
     var projectRelativePath by mutableStateOf(".")
     val projects = mutableStateListOf<ProjectOption>()
+    val tasks = mutableStateListOf<TaskOption>()
     val projectEntries = mutableStateListOf<ProjectTreeEntry>()
     val selectedProjectFiles = mutableStateListOf<String>()
     val messages = mutableStateListOf<ChatMessage>()
@@ -283,6 +329,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var config: PairingConfig? = store.load()
     private val receivedIds = mutableSetOf<String>()
     private var inboxPollingStarted = false
+    private var pendingMoveProject: ProjectOption? = null
 
     init {
         paired = config != null
@@ -292,6 +339,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             startPushService()
             requestHistory()
             requestProjects()
+            requestTasks()
         }
     }
 
@@ -308,6 +356,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             startPushService()
             requestHistory()
             requestProjects()
+            requestTasks()
         } catch (error: Exception) {
             pairingError = error.message ?: "配对信息无效"
         }
@@ -383,6 +432,129 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun requestTasks() {
+        val current = config ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    RelayApi(current.relayUrl, current.phoneToken).send(
+                        EnvelopeCrypto.encrypt(
+                            current.encryptionKey,
+                            JSONObject()
+                                .put("type", "task_list_request")
+                                .put("limit", 100)
+                                .put("include_archived", true),
+                        ),
+                    )
+                }
+                status = "正在同步任务…"
+            } catch (error: Exception) {
+                status = "任务列表稍后自动重试"
+            }
+        }
+    }
+
+    fun selectTask(task: TaskOption?) {
+        selectedTask = task
+        projectMoveReview = null
+        if (task != null) requestTaskDetail(task.threadId)
+    }
+
+    fun renameSelectedTask(title: String) {
+        sendTaskCommand(
+            JSONObject()
+                .put("type", "task_update")
+                .put("title", title.trim()),
+            "正在重命名任务…",
+        )
+    }
+
+    fun toggleSelectedTaskPin() {
+        val task = selectedTask ?: return
+        sendTaskCommand(
+            JSONObject()
+                .put("type", "task_update")
+                .put("pinned", !task.pinned),
+            "正在更新置顶状态…",
+        )
+    }
+
+    fun toggleSelectedTaskArchive() {
+        val task = selectedTask ?: return
+        sendTaskCommand(
+            JSONObject()
+                .put("type", "task_update")
+                .put("archived", !task.archived),
+            "正在更新归档状态…",
+        )
+    }
+
+    fun setSelectedTaskMode(mode: String) {
+        sendTaskCommand(
+            JSONObject()
+                .put("type", "task_mode")
+                .put("mode", mode),
+            "正在切换任务模式…",
+        )
+    }
+
+    fun forkSelectedTask() {
+        sendTaskCommand(
+            JSONObject()
+                .put("type", "task_fork")
+                .put("new_thread_id", "mobile-fork-${UUID.randomUUID()}"),
+            "正在分叉任务…",
+        )
+    }
+
+    fun deleteSelectedTask() {
+        val task = selectedTask ?: return
+        if (!task.archived) {
+            status = "永久删除前必须先归档任务"
+            return
+        }
+        sendTaskCommand(JSONObject().put("type", "task_delete"), "正在永久删除任务…")
+    }
+
+    private fun sendTaskCommand(payload: JSONObject, pendingStatus: String) {
+        val current = config ?: return
+        val task = selectedTask ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    payload.put("thread_id", task.threadId)
+                    RelayApi(current.relayUrl, current.phoneToken).send(
+                        EnvelopeCrypto.encrypt(current.encryptionKey, payload),
+                    )
+                }
+                status = pendingStatus
+            } catch (error: Exception) {
+                status = "任务操作失败：${error.message ?: "连接异常"}"
+            }
+        }
+    }
+
+    private fun requestTaskDetail(threadId: String) {
+        val current = config ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    RelayApi(current.relayUrl, current.phoneToken).send(
+                        EnvelopeCrypto.encrypt(
+                            current.encryptionKey,
+                            JSONObject()
+                                .put("type", "task_detail_request")
+                                .put("thread_id", threadId),
+                        ),
+                    )
+                }
+                status = "正在读取任务…"
+            } catch (error: Exception) {
+                status = "任务读取失败：${error.message ?: "连接异常"}"
+            }
+        }
+    }
+
     fun selectProject(project: ProjectOption?) {
         selectedProject = project
         projectRelativePath = "."
@@ -397,13 +569,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val request = EnvelopeCrypto.encrypt(
-                        current.encryptionKey,
-                        JSONObject()
-                            .put("type", "project_tree_request")
-                            .put("project_path", project.path)
-                            .put("relative_path", relativePath),
-                    )
+                    val payload = JSONObject()
+                        .put("type", "project_tree_request")
+                        .put("relative_path", relativePath)
+                    mobileProjectReference(project).forEach(payload::put)
+                    val request = EnvelopeCrypto.encrypt(current.encryptionKey, payload)
                     RelayApi(current.relayUrl, current.phoneToken).send(request)
                 }
                 status = "正在读取项目目录…"
@@ -425,6 +595,94 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun previewSelectedTaskMove() {
+        val current = config ?: return
+        val task = selectedTask ?: return
+        pendingMoveProject = selectedProject
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val payload = JSONObject()
+                        .put("type", TASK_PROJECT_MOVE_PREVIEW)
+                        .put("thread_id", task.threadId)
+                        .put("expected_updated_at", task.updatedAt)
+                    putMoveTarget(payload, pendingMoveProject)
+                    RelayApi(current.relayUrl, current.phoneToken).send(
+                        EnvelopeCrypto.encrypt(current.encryptionKey, payload),
+                    )
+                }
+                status = "正在检查任务迁移…"
+            } catch (error: Exception) {
+                status = "任务迁移预检失败：${error.message ?: "连接异常"}"
+            }
+        }
+    }
+
+    fun confirmSelectedTaskMove() {
+        val current = config ?: return
+        val review = projectMoveReview ?: return
+        if (review.hasUnsafeBlockers) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val payload = JSONObject()
+                        .put("type", TASK_PROJECT_MOVE_EXECUTE)
+                        .put("thread_id", review.threadId)
+                        .put("expected_updated_at", review.expectedUpdatedAt)
+                        .put(
+                            "move_id",
+                            projectMoveId(UUID.randomUUID().toString()),
+                        )
+                        .put("semantic_restart_goal", review.semanticRestartGoal)
+                        .put("retarget_automations", review.retargetAutomations)
+                        .put("remove_clean_worktrees", review.removeCleanWorktrees)
+                        .put("confirmed", true)
+                    putMoveTarget(payload, review)
+                    RelayApi(current.relayUrl, current.phoneToken).send(
+                        EnvelopeCrypto.encrypt(current.encryptionKey, payload),
+                    )
+                }
+                status = "正在迁移任务…"
+            } catch (error: Exception) {
+                status = "任务迁移失败：${error.message ?: "连接异常"}"
+            }
+        }
+    }
+
+    fun dismissProjectMoveReview() {
+        projectMoveReview = null
+    }
+
+    private fun putMoveTarget(payload: JSONObject, project: ProjectOption?) {
+        if (project == null) {
+            payload.put("unbind", true)
+        } else {
+            mobileProjectReference(project).forEach { (key, value) ->
+                payload.put(
+                    when (key) {
+                        "project_id" -> "target_project_id"
+                        "project_host_id" -> "target_project_host_id"
+                        else -> "target_portable_key"
+                    },
+                    value,
+                )
+            }
+        }
+    }
+
+    private fun putMoveTarget(payload: JSONObject, review: ProjectMoveReview) {
+        if (review.unbind) {
+            payload.put("unbind", true)
+        } else {
+            payload
+                .put("target_project_id", review.targetProjectId)
+                .put("target_project_host_id", review.targetProjectHostId)
+            if (review.targetPortableKey.isNotBlank()) {
+                payload.put("target_portable_key", review.targetPortableKey)
+            }
+        }
+    }
+
     private fun sendText(messageType: String) {
         val value = input.trim()
         val current = config ?: return
@@ -441,17 +699,30 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val envelope = withContext(Dispatchers.IO) {
                     val payload = JSONObject()
-                        .put("type", messageType)
+                        .put(
+                            "type",
+                            if (messageType == "text" && selectedTask != null) {
+                                "task_continue"
+                            } else {
+                                messageType
+                            },
+                        )
                         .put("text", outboundText)
+                    selectedTask?.let { payload.put("thread_id", it.threadId) }
                     selectedProject?.let { project ->
                         payload.put(
                             "project_context",
                             JSONObject()
                                 .put("project_name", project.name)
-                                .put("project_path", project.path)
+                                .put("project_id", project.projectId)
+                                .put("project_host_id", project.projectHostId)
                                 .put("relative_path", projectRelativePath)
                                 .put("selected_files", org.json.JSONArray(selectedProjectFiles.toList())),
                         )
+                        if (project.portableKey.isNotBlank()) {
+                            payload.getJSONObject("project_context")
+                                .put("portable_key", project.portableKey)
+                        }
                     }
                     val encrypted = EnvelopeCrypto.encrypt(current.encryptionKey, payload)
                     RelayApi(current.relayUrl, current.phoneToken).send(encrypted)
@@ -611,13 +882,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 if (values != null) {
                                     for (index in 0 until values.length()) {
                                         val item = values.optJSONObject(index) ?: continue
-                                        val path = item.optString("path").trim()
-                                        if (path.isBlank()) continue
+                                        val projectId = item.optString("project_id").trim()
+                                        if (projectId.isBlank()) continue
                                         add(
                                             ProjectOption(
-                                                name = item.optString("name", path),
-                                                path = path,
+                                                name = item.optString("name", projectId),
                                                 kind = item.optString("kind", "Project"),
+                                                projectId = projectId,
+                                                projectHostId = item.optString("project_host_id"),
+                                                portableKey = item.optString("portable_key")
+                                                    .takeUnless { it == "null" }.orEmpty(),
                                             )
                                         )
                                     }
@@ -625,10 +899,124 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             projects.clear()
                             projects.addAll(restored)
-                            val previousPath = selectedProject?.path
-                            selectedProject = projects.firstOrNull { it.path == previousPath }
+                            val previousId = selectedProject?.projectId
+                            selectedProject = projects.firstOrNull { it.projectId == previousId }
                                 ?: projects.firstOrNull { it.name == "Bigbox-AI-Agent" }
                             status = "项目列表已同步"
+            }
+            "task_list" -> {
+                            val restored = buildList {
+                                val values = payload.optJSONArray("items")
+                                if (values != null) {
+                                    for (index in 0 until values.length()) {
+                                        val item = values.optJSONObject(index) ?: continue
+                                        val threadId = item.optString("thread_id").trim()
+                                        val updatedAt = item.optString("updated_at").trim()
+                                        if (threadId.isBlank() || updatedAt.isBlank()) continue
+                                        val context = item.optJSONObject("project_context")
+                                        add(
+                                            TaskOption(
+                                                threadId = threadId,
+                                                title = item.optString("title", threadId),
+                                                updatedAt = updatedAt,
+                                                projectName = context?.optString("project_name").orEmpty(),
+                                                pinned = item.optBoolean("pinned"),
+                                                archived = item.optBoolean("archived"),
+                                                collaborationMode = item.optString(
+                                                    "collaboration_mode",
+                                                    "build",
+                                                ),
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            val previousId = selectedTask?.threadId
+                            tasks.clear()
+                            tasks.addAll(restored)
+                            selectedTask = tasks.firstOrNull { it.threadId == previousId }
+                            status = "任务列表已同步"
+            }
+            "task_detail" -> {
+                            val task = payload.optJSONObject("task")
+                            val values = task?.optJSONArray("messages")
+                            if (values != null) {
+                                val restored = buildList {
+                                    for (index in 0 until values.length()) {
+                                        val message = values.optJSONObject(index) ?: continue
+                                        val content = message.optString("content").trim()
+                                        if (content.isBlank()) continue
+                                        add(
+                                            ChatMessage(
+                                                id = message.optString("id").ifBlank {
+                                                    UUID.randomUUID().toString()
+                                                },
+                                                text = content,
+                                                fromMe = message.optString("role") == "user",
+                                            )
+                                        )
+                                    }
+                                }
+                                messages.clear()
+                                messages.addAll(restored)
+                            }
+                            val selected = selectedTask
+                            val updatedAt = task?.optString("updated_at").orEmpty()
+                            if (selected != null && updatedAt.isNotBlank()) {
+                                val refreshed = selected.copy(updatedAt = updatedAt)
+                                val index = tasks.indexOfFirst { it.threadId == selected.threadId }
+                                if (index >= 0) tasks[index] = refreshed
+                                selectedTask = refreshed
+                            }
+                            status = "任务已打开"
+            }
+            "task_project_move_preview" -> {
+                            val required = payload.optJSONObject("required_options")
+                            val target = pendingMoveProject
+                            projectMoveReview = ProjectMoveReview(
+                                threadId = payload.optString("thread_id"),
+                                expectedUpdatedAt = payload.optString("expected_updated_at"),
+                                targetName = target?.name ?: "个人任务",
+                                targetProjectId = target?.projectId.orEmpty(),
+                                targetProjectHostId = target?.projectHostId.orEmpty(),
+                                targetPortableKey = target?.portableKey.orEmpty(),
+                                unbind = target == null,
+                                goalObjective = payload.optJSONObject("goal")
+                                    ?.optString("objective")?.takeIf { it.isNotBlank() },
+                                automationCount = payload.optJSONArray("automations")?.length() ?: 0,
+                                worktreeCount = payload.optJSONArray("worktrees")?.length() ?: 0,
+                                semanticRestartGoal = required?.optBoolean(
+                                    "semantic_restart_goal",
+                                ) == true,
+                                retargetAutomations = required?.optBoolean(
+                                    "retarget_automations",
+                                ) == true,
+                                removeCleanWorktrees = required?.optBoolean(
+                                    "remove_clean_worktrees",
+                                ) == true,
+                                hasUnsafeBlockers = payload.optBoolean("has_unsafe_blockers"),
+                            )
+                            status = "迁移预检完成，请确认"
+            }
+            "task_project_move" -> {
+                            projectMoveReview = null
+                            status = if (payload.optBoolean("changed")) {
+                                "任务迁移完成"
+                            } else {
+                                "任务迁移已完成，无需重复处理"
+                            }
+                            requestTasks()
+            }
+            "task_update", "task_mode", "task_fork", "task_delete" -> {
+                            if (payload.optString("type") == "task_delete") {
+                                selectedTask = null
+                                messages.clear()
+                            }
+                            status = "任务操作完成"
+                            requestTasks()
+            }
+            "request_error" -> {
+                            status = payload.optString("message", "请求被电脑端拒绝")
             }
             "project_tree" -> {
                             val restored = buildList {
@@ -670,6 +1058,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 latestReply = text
                 latestReplyId = item.messageId
                 status = "电脑在线"
+                if (selectedTask != null) requestTasks()
             }
         }
         receivedIds.add(item.messageId)
@@ -833,6 +1222,11 @@ private fun ChatScreen(model: ChatViewModel) {
     val listState = rememberLazyListState()
     var knowledgeMode by rememberSaveable { mutableStateOf(false) }
     var projectMenuExpanded by remember { mutableStateOf(false) }
+    var taskMenuExpanded by remember { mutableStateOf(false) }
+    var taskActionMenuExpanded by remember { mutableStateOf(false) }
+    var renameDialogVisible by remember { mutableStateOf(false) }
+    var renameValue by remember { mutableStateOf("") }
+    var deleteDialogVisible by remember { mutableStateOf(false) }
     DisposableEffect(textToSpeech) {
         onDispose {
             ttsPlayer.stop()
@@ -886,6 +1280,81 @@ private fun ChatScreen(model: ChatViewModel) {
         if (model.messages.isNotEmpty()) {
             listState.animateScrollToItem(model.messages.lastIndex)
         }
+    }
+    model.projectMoveReview?.let { review ->
+        AlertDialog(
+            onDismissRequest = model::dismissProjectMoveReview,
+            title = { Text("确认迁移任务") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "目标：${review.targetName}",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    review.goalObjective?.let { Text("Goal 将语义重启并保持暂停：$it") }
+                    if (review.automationCount > 0) {
+                        Text("${review.automationCount} 个自动任务将改绑到新项目")
+                    }
+                    if (review.worktreeCount > 0) {
+                        Text("${review.worktreeCount} 个干净 worktree 将移除，分支保留")
+                    }
+                    if (review.hasUnsafeBlockers) {
+                        Text("存在运行中对象或不安全 worktree，请先在电脑端处理。")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = model::confirmSelectedTaskMove,
+                    enabled = !review.hasUnsafeBlockers,
+                ) { Text("确认迁移") }
+            },
+            dismissButton = {
+                TextButton(onClick = model::dismissProjectMoveReview) { Text("取消") }
+            },
+        )
+    }
+    if (renameDialogVisible) {
+        AlertDialog(
+            onDismissRequest = { renameDialogVisible = false },
+            title = { Text("重命名任务") },
+            text = {
+                OutlinedTextField(
+                    value = renameValue,
+                    onValueChange = { renameValue = it },
+                    singleLine = true,
+                    label = { Text("任务标题") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        model.renameSelectedTask(renameValue)
+                        renameDialogVisible = false
+                    },
+                    enabled = renameValue.trim().isNotEmpty(),
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameDialogVisible = false }) { Text("取消") }
+            },
+        )
+    }
+    if (deleteDialogVisible) {
+        AlertDialog(
+            onDismissRequest = { deleteDialogVisible = false },
+            title = { Text("永久删除任务？") },
+            text = { Text("仅已归档且空闲的任务可删除；此操作会清除任务内容。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.deleteSelectedTask()
+                    deleteDialogVisible = false
+                }) { Text("永久删除", color = Color(0xFFB3261E)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteDialogVisible = false }) { Text("取消") }
+            },
+        )
     }
     Column(
         modifier = Modifier
@@ -1070,6 +1539,128 @@ private fun ChatScreen(model: ChatViewModel) {
                     if (model.selectedProject != null) {
                         TextButton(onClick = { model.requestProjectTree(".") }) {
                             Text("📂 文件", fontSize = 12.sp, color = Color(0xFF69736E))
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        TextButton(onClick = { taskMenuExpanded = true }) {
+                            Text(
+                                model.selectedTask?.title ?: "当前手机对话",
+                                fontSize = 12.sp,
+                                color = Color(0xFF69736E),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = taskMenuExpanded,
+                            onDismissRequest = { taskMenuExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("当前手机对话") },
+                                onClick = {
+                                    model.selectTask(null)
+                                    taskMenuExpanded = false
+                                },
+                            )
+                            model.tasks.forEach { task ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (task.projectName.isBlank()) task.title
+                                            else "${task.title} · ${task.projectName}",
+                                        )
+                                    },
+                                    onClick = {
+                                        model.selectTask(task)
+                                        taskMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    TextButton(onClick = model::requestTasks) {
+                        Text("同步", fontSize = 12.sp)
+                    }
+                    if (model.selectedTask != null) {
+                        TextButton(onClick = model::previewSelectedTaskMove) {
+                            Text("迁移到此项目", fontSize = 12.sp)
+                        }
+                        Box {
+                            TextButton(onClick = { taskActionMenuExpanded = true }) {
+                                Text("管理", fontSize = 12.sp)
+                            }
+                            DropdownMenu(
+                                expanded = taskActionMenuExpanded,
+                                onDismissRequest = { taskActionMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("重命名") },
+                                    onClick = {
+                                        renameValue = model.selectedTask?.title.orEmpty()
+                                        renameDialogVisible = true
+                                        taskActionMenuExpanded = false
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (model.selectedTask?.pinned == true) "取消置顶" else "置顶")
+                                    },
+                                    onClick = {
+                                        model.toggleSelectedTaskPin()
+                                        taskActionMenuExpanded = false
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (model.selectedTask?.archived == true) "恢复" else "归档")
+                                    },
+                                    onClick = {
+                                        model.toggleSelectedTaskArchive()
+                                        taskActionMenuExpanded = false
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (model.selectedTask?.collaborationMode == "plan") {
+                                                "切换到 Build"
+                                            } else {
+                                                "切换到 Plan"
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        model.setSelectedTaskMode(
+                                            if (model.selectedTask?.collaborationMode == "plan") {
+                                                "build"
+                                            } else {
+                                                "plan"
+                                            },
+                                        )
+                                        taskActionMenuExpanded = false
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("分叉") },
+                                    onClick = {
+                                        model.forkSelectedTask()
+                                        taskActionMenuExpanded = false
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("永久删除") },
+                                    onClick = {
+                                        deleteDialogVisible = true
+                                        taskActionMenuExpanded = false
+                                    },
+                                )
+                            }
                         }
                     }
                 }

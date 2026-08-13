@@ -10,7 +10,11 @@ def test_remote_mobile_thread_is_restored_and_polled_on_desktop():
 
     assert 'const REMOTE_THREAD_ID = "remote-mobile";' in script
     assert "await restoreThread(REMOTE_THREAD_ID);" in script
-    assert "window.setInterval(syncRemoteConversation, 2_000);" in script
+    assert "function scheduleRemoteSync()" in script
+    assert "document.hidden ? 30_000 : 2_000" in script
+    assert "scheduleRemoteSync();" in script
+    assert 'document.addEventListener("visibilitychange"' in script
+    assert "syncRemoteConversation();" in script
     assert 'sessionStorage.getItem("bigbox-thread-id") !== REMOTE_THREAD_ID' in script
 
 

@@ -28,6 +28,7 @@ class SessionSummarizer:
         provider: str,
         usage: UsageManager,
         *,
+        model_name: str | None = None,
         min_messages: int = 20,
         keep_recent: int = 12,
         max_summary_tokens: int = 1_200,
@@ -36,6 +37,7 @@ class SessionSummarizer:
         self.model = model
         self.provider = provider
         self.usage = usage
+        self.model_name = model_name
         self.min_messages = min_messages
         self.keep_recent = keep_recent
         self.max_summary_tokens = max_summary_tokens
@@ -117,6 +119,10 @@ class SessionSummarizer:
                     "session_summary",
                     success=False,
                     duration_ms=int((monotonic() - started) * 1000),
+                    model=self.model_name,
+                    model_tier="fast",
+                    route_reason="session_summary_fast_path",
+                    task_type="summarization",
                 )
                 return False
             metadata = getattr(response, "usage_metadata", None) or {}
@@ -127,6 +133,10 @@ class SessionSummarizer:
                 duration_ms=int((monotonic() - started) * 1000),
                 input_tokens=int(metadata.get("input_tokens", 0)),
                 output_tokens=int(metadata.get("output_tokens", 0)),
+                model=self.model_name,
+                model_tier="fast",
+                route_reason="session_summary_fast_path",
+                task_type="summarization",
             )
             new_ids = [
                 str(item.get("id"))

@@ -16,6 +16,7 @@ def create_config_router(services: AppServices) -> APIRouter:
     router = APIRouter()
     settings = services.settings
     container = services.container
+    model_monitor = services.model_monitor
     env_path = services.env_path
 
     async def apply_candidate(
@@ -65,19 +66,17 @@ def create_config_router(services: AppServices) -> APIRouter:
     @router.get("/api/status")
     def status(request: Request) -> dict[str, Any]:
         runtime = request.app.state.container.runtime
+        model_runtime = model_monitor.snapshot(settings)
         return {
             "app": settings.app_name,
             "version": settings.app_version,
-            "provider": settings.active_provider,
-            "model": (
-                settings.qwen_model
-                if settings.active_provider == "qwen"
-                else settings.openai_model
-                if settings.active_provider == "openai"
-                else "local-planner"
-            ),
+            "provider": model_runtime["effective_provider"],
+            "model": model_runtime["effective_model"],
+            "model_runtime": model_runtime,
+            "provider_circuits": runtime.provider_circuit_status(),
             "memory": runtime.memory.backend_name,
             "memory_details": runtime.memory.diagnostics(),
+            "goal_handoff_recovery": runtime.goal_handoff_recovery,
             "workspace": str(settings.resolved_agent_workspace),
             "agents": [
                 "manager_agent",
@@ -89,44 +88,6 @@ def create_config_router(services: AppServices) -> APIRouter:
             "online": settings.online_mode,
             "runtime": container.diagnostics(),
         }
-
-    @router.get("/api/usage")
-    def usage(request: Request) -> dict[str, Any]:
-        """Return privacy-safe local invocation totals."""
-        summary = request.app.state.container.runtime.usage.summary()
-        summary["provider_status"] = {
-            "qwen": {
-                "tokens": "exact",
-                "quota": "console_only",
-                "note": "Token 来自模型响应；套餐 Credits 需在 Token Plan 控制台查看",
-            },
-            "openai": {
-                "tokens": "exact",
-                "quota": "admin_api_required",
-                "note": "Token 来自模型响应；组织用量需要 OpenAI Admin Key",
-            },
-            "codex": {
-                "tokens": "per_run",
-                "quota": "unavailable",
-                "note": "新任务从 Codex JSONL 采集 Token；订阅剩余额度无公开 API",
-            },
-            "factory": {
-                "tokens": "per_run",
-                "quota": "analytics_api",
-                "note": "从 Droid 输出采集；组织汇总可接 Factory Analytics API",
-            },
-            "kimi": {
-                "tokens": "local_only",
-                "quota": "interactive_only",
-                "note": "当前 CLI 不在 prompt 输出 Token；额度可在 Kimi /usage 查看",
-            },
-            "cursor": {
-                "tokens": "official_per_agent",
-                "quota": "unavailable",
-                "note": "Cloud Agent Token 来自官方 /usage；账户余额无公开接口",
-            },
-        }
-        return summary
 
     @router.get("/api/model-config")
     def get_model_config() -> dict[str, Any]:
@@ -142,6 +103,9 @@ def create_config_router(services: AppServices) -> APIRouter:
             "provider": provider,
             "active_provider": settings.active_provider,
             "model": model,
+            "decision_model": settings.qwen_decision_model,
+            "routing_mode": settings.model_routing_mode,
+            "routing_long_context_ratio": settings.model_routing_long_context_ratio,
             "reasoning_effort": settings.qwen_reasoning_effort,
             "temperature": (
                 settings.qwen_temperature
@@ -151,7 +115,32 @@ def create_config_router(services: AppServices) -> APIRouter:
             "qwen_key_configured": bool(settings.qwen_api_key),
             "openai_key_configured": bool(settings.openai_api_key),
             "runtime": container.diagnostics(),
+            "model_runtime": model_monitor.snapshot(settings),
+            "provider_circuits": container.runtime.provider_circuit_status(),
         }
+    @router.post("/api/provider-circuits/{provider}/reset")
+    def reset_provider_circuit(provider: str, request: Request) -> dict[str, Any]:
+        if provider not in {"qwen", "openai"}:
+            raise HTTPException(status_code=422, detail="Unsupported provider")
+        runtime = request.app.state.container.runtime
+        cleared = runtime.provider_circuits.reset(provider)
+        return {
+            "provider": provider,
+            "cleared": cleared,
+            "provider_circuits": runtime.provider_circuit_status(),
+        }
+
+    @router.post("/api/model-probe")
+    async def probe_model() -> dict[str, Any]:
+        lease = await container.acquire_runtime()
+        try:
+            return await model_monitor.probe(
+                settings.model_copy(deep=True),
+                generation=lease.generation,
+                usage=lease.runtime.usage,
+            )
+        finally:
+            await container.release_runtime(lease)
 
     @router.put("/api/model-config")
     async def update_model_config(
@@ -173,13 +162,31 @@ def create_config_router(services: AppServices) -> APIRouter:
                 status_code=422,
                 detail="local-planner is only valid for the local provider",
             )
+        if provider in {"qwen", "auto"} and payload.decision_model == "local-planner":
+            raise HTTPException(
+                status_code=422,
+                detail="local-planner is not a Qwen decision model",
+            )
 
         updates: dict[str, Any] = {"llm_provider": provider}
         env_values = {"LLM_PROVIDER": provider}
+        if payload.routing_mode is not None:
+            updates["model_routing_mode"] = payload.routing_mode
+            env_values["MODEL_ROUTING_MODE"] = payload.routing_mode
+        if payload.long_context_ratio is not None:
+            updates["model_routing_long_context_ratio"] = payload.long_context_ratio
+            env_values["MODEL_ROUTING_LONG_CONTEXT_RATIO"] = str(
+                payload.long_context_ratio
+            )
         if provider in {"qwen", "auto"}:
             updates.update(
                 {
                     "qwen_model": payload.model,
+                    **(
+                        {"qwen_decision_model": payload.decision_model}
+                        if payload.decision_model
+                        else {}
+                    ),
                     "qwen_reasoning_effort": payload.reasoning_effort,
                     "qwen_temperature": payload.temperature,
                 }
@@ -187,6 +194,11 @@ def create_config_router(services: AppServices) -> APIRouter:
             env_values.update(
                 {
                     "QWEN_MODEL": payload.model,
+                    **(
+                        {"QWEN_DECISION_MODEL": payload.decision_model}
+                        if payload.decision_model
+                        else {}
+                    ),
                     "QWEN_REASONING_EFFORT": payload.reasoning_effort,
                     "QWEN_TEMPERATURE": str(payload.temperature),
                 }
@@ -220,6 +232,8 @@ def create_config_router(services: AppServices) -> APIRouter:
             env_values,
             reason="model_config",
         )
+        if transition["status"] == "applied":
+            model_monitor.store.clear()
         return {
             **transition,
             "active_provider": settings.active_provider,

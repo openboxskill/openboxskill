@@ -46,6 +46,7 @@ def _settings(tmp_path, *, model: str = "gpt-4o-mini") -> Settings:
         openai_model=model,
         memory_backend="local",
         bigbox_memory_dir=tmp_path / "data",
+        goal_continuation_enabled=False,
     )
 
 

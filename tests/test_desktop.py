@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import desktop as desktop_module
-from desktop import _ensure_single_instance, find_free_port, start_server
+from desktop import _ensure_single_instance, acquire_background_instance, find_free_port, start_server
 from main import (
     packaged_desktop_log_path,
     prepare_packaged_workspace,
@@ -35,6 +35,23 @@ def test_ensure_single_instance_exits_when_mutex_already_exists(monkeypatch):
         _ensure_single_instance()
 
     assert exc_info.value.code == 0
+
+
+def test_background_instance_never_activates_desktop_window(monkeypatch):
+    calls = []
+    kernel32 = SimpleNamespace(
+        CreateMutexW=lambda *_args: 1,
+        GetLastError=lambda: 183,
+    )
+    user32 = SimpleNamespace(FindWindowW=lambda *_args: calls.append("window"))
+    fake_ctypes = SimpleNamespace(
+        windll=SimpleNamespace(kernel32=kernel32, user32=user32)
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "ctypes", fake_ctypes)
+
+    assert acquire_background_instance() is False
+    assert calls == []
 
 
 def test_find_free_port_returns_bindable_local_port():

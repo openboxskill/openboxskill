@@ -27,13 +27,19 @@ mobile/android/gradle-*-bin*.zip
 # Authoritative local runtime data and user content.
 memory/data/*.jsonl
 memory/data/*.json
+memory/data/*.sqlite*
 memory/data/uploads/
 memory/data/sessions/
 memory/data/checkpoints.sqlite*
 memory/data/actions.sqlite*
 memory/data/tool_outputs/
 memory/data/qdrant/
+memory/data/driver_packages/
+memory/data/drivers/
 !memory/data/.gitkeep
+
+# Test run artifacts are disposable outputs, never source.
+test-artifacts/
 
 # Generated speech can contain private assistant responses.
 memory/tts_cache/

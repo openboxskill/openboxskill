@@ -11,7 +11,13 @@ from ag_ui.core import RunAgentInput
 from attachments.store import AttachmentStore
 from capabilities.manager import CapabilityManager
 from config.settings import Settings
+from context.message_queue import MessageQueue
+from core.automation_wake import WindowsAutomationWake
 from core.green_bottle import GreenBottleService
+from core.guidance_sync import GuidanceSyncService
+from core.model_runtime import ModelCapabilityMonitor
+from core.project_guidance import ProjectGuidanceLoader
+from core.project_profiles import ProjectProfileStore
 from core.projects import ProjectCatalog
 from web.runtime import RunRegistry, RuntimeContainer
 
@@ -26,6 +32,12 @@ class AppServices:
     project_catalog: ProjectCatalog
     run_registry: RunRegistry
     green_bottle: GreenBottleService
+    message_queue: MessageQueue
+    project_profiles: ProjectProfileStore
+    guidance_loader: ProjectGuidanceLoader
+    guidance_sync: GuidanceSyncService
+    model_monitor: ModelCapabilityMonitor
+    automation_wake: WindowsAutomationWake
 
 
 def _serialize_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -46,6 +58,8 @@ def _serialize_state(state: dict[str, Any]) -> dict[str, Any]:
             "trace": state.get("execution_trace", []),
             "verification": state.get("verification", {}),
         },
+        "goal": state.get("goal", {}),
+        "collaboration_mode": state.get("collaboration_mode", "build"),
         "output": state["final_result"],
     }
 

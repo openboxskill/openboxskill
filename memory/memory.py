@@ -2,19 +2,57 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
+import os
 import re
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from threading import Lock
+from typing import TYPE_CHECKING, Any, Protocol
+from uuid import uuid4
 
 from core.safety.trust import redact_data, redact_text
 from memory.knowledge_index import KnowledgeIndex, knowledge_doc_id
+from memory.profile_store import ProfileSnapshot, ProfileStore
+
+if TYPE_CHECKING:
+    from core.project_identities import ProjectIdentityStore
 
 logger = logging.getLogger(__name__)
+
+
+def project_memory_scope(
+    project_context: dict[str, Any] | None,
+    identity_store: ProjectIdentityStore | None = None,
+) -> dict[str, str | None]:
+    """Return a stable project namespace, preferring a worktree's source project.
+
+    With an identity store, new memories use the credential-free portable key
+    (normalized Git origin hash) so the scope survives cross-device moves; the
+    legacy local path hash stays readable through scope-alias mapping.
+    """
+    context = project_context or {}
+    raw_path = context.get("source_project_path") or context.get("project_path")
+    if not raw_path:
+        return {"scope": "global", "project_id": None, "project_path": None}
+    path = Path(str(raw_path)).expanduser().resolve()
+    normalized = str(path).replace("\\", "/").casefold()
+    project_id = hashlib.sha256(normalized.encode()).hexdigest()[:20]
+    result: dict[str, str | None] = {
+        "scope": "project",
+        "project_id": project_id,
+        "project_path": str(path),
+    }
+    if identity_store is not None:
+        portable = identity_store.portable_key_for(path)
+        if portable:
+            result["project_id"] = portable
+            result["path_project_id"] = project_id
+    return result
 
 # ---------------------------------------------------------------------------
 # Conversation-record hygiene
@@ -102,6 +140,7 @@ class VectorMemory(Protocol):
         user_input: str,
         agent: str,
         result: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         """Archive verbatim conversation content for future indexing."""
 
@@ -118,6 +157,14 @@ class VectorMemory(Protocol):
         """Wait briefly for background work during application shutdown."""
 
 
+class MemoryRestoreError(RuntimeError):
+    """Restore refused because the sidecar copy cannot be honestly rebuilt."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class MemoryManager:
     """Manage profile, conversations, and plain-text knowledge locally."""
 
@@ -126,31 +173,39 @@ class MemoryManager:
         root: str | Path = "memory/data",
         vector_memory: VectorMemory | None = None,
         knowledge_index: KnowledgeIndex | None = None,
+        identity_store: ProjectIdentityStore | None = None,
     ) -> None:
         self.root = Path(root)
         self.knowledge_dir = self.root.parent / "knowledge"
         self.root.mkdir(parents=True, exist_ok=True)
         self.knowledge_dir.mkdir(parents=True, exist_ok=True)
         self.profile_path = self.root / "user_profile.json"
+        self.profile_store = ProfileStore(
+            self.profile_path,
+            self.root / "profile_events.jsonl",
+        )
         self.conversation_path = self.root / "conversations.jsonl"
+        self.memory_events_path = self.root / "memory_events.jsonl"
+        self._conversation_lock = Lock()
+        self._records_cache_signature: tuple[
+            tuple[int, int], tuple[int, int], tuple[int, int] | None
+        ] | None = None
+        self._records_cache: list[dict[str, Any]] = []
         self.vector_memory = vector_memory
         self.knowledge_index = knowledge_index
+        self.identity_store = identity_store
 
     def save_user_info(self, data: dict[str, Any]) -> dict[str, Any]:
         """Merge user profile fields into local JSON storage."""
-        current = self.get_user_info()
-        current.update(redact_data(data))
-        self.profile_path.write_text(
-            json.dumps(current, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        return current
+        return self.profile_store.update_many(data).values
 
     def get_user_info(self) -> dict[str, Any]:
         """Load the user profile, returning an empty mapping when absent."""
-        if not self.profile_path.exists():
-            return {}
-        return json.loads(self.profile_path.read_text(encoding="utf-8"))
+        return self.profile_store.snapshot().values
+
+    def profile_snapshot(self) -> ProfileSnapshot:
+        """Return values plus optimistic-concurrency revision for management APIs."""
+        return self.profile_store.snapshot()
 
     def add_conversation(
         self,
@@ -159,6 +214,7 @@ class MemoryManager:
         agent: str,
         result: dict[str, Any],
         thread_id: str | None = None,
+        project_context: dict[str, Any] | None = None,
     ) -> None:
         """Append a *clean* conversation record.
 
@@ -184,32 +240,346 @@ class MemoryManager:
         clean_result = redact_data(clean_result)
         safe_input = redact_text(user_input)
 
+        scope = project_memory_scope(
+            project_context, identity_store=self.identity_store
+        )
+        if scope.get("path_project_id"):
+            self._record_scope_alias(
+                str(scope["path_project_id"]), str(scope["project_id"])
+            )
         record = {
+            "memory_id": f"mem_{uuid4().hex}",
             "timestamp": datetime.now(UTC).isoformat(),
             "thread_id": thread_id,
             "user_input": safe_input,
             "task_type": task_type,
             "agent": agent,
             "result": clean_result,
+            **scope,
         }
-        with self.conversation_path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self._append_jsonl(self.conversation_path, record)
         if self.vector_memory is not None:
             try:
-                self.vector_memory.archive(safe_input, agent, clean_result)
+                metadata = {"memory_id": record["memory_id"], **scope}
+                try:
+                    self.vector_memory.archive(
+                        safe_input,
+                        agent,
+                        clean_result,
+                        metadata=metadata,
+                    )
+                except TypeError as exc:
+                    if "metadata" not in str(exc):
+                        raise
+                    self.vector_memory.archive(safe_input, agent, clean_result)
             except Exception:
                 logger.exception("MemPalace archive failed; local record was preserved")
 
     def get_conversations(self, limit: int = 20) -> list[dict[str, Any]]:
         """Return the most recent conversation records."""
-        if not self.conversation_path.exists():
-            return []
-        records = [
-            json.loads(line)
-            for line in self.conversation_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        records = [item for item in self._conversation_records() if item["status"] == "active"]
         return records[-limit:]
+
+    def list_memories(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status: str = "active",
+        project_id: str | None = None,
+        query: str = "",
+    ) -> dict[str, Any]:
+        """List bounded authoritative memories with their latest management state."""
+        if status not in {"active", "forgotten", "all"}:
+            raise ValueError("Unsupported memory status")
+        records = self._conversation_records()
+        if status != "all":
+            records = [item for item in records if item["status"] == status]
+        if project_id:
+            records = [item for item in records if item.get("project_id") == project_id]
+        terms = self._search_terms(query) if query.strip() else []
+        if terms:
+            records = [
+                item
+                for item in records
+                if all(term in self._memory_search_text(item) for term in terms)
+            ]
+        records.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+        total = len(records)
+        bounded_limit = max(1, min(int(limit), 200))
+        bounded_offset = max(0, int(offset))
+        items = [self._memory_preview(item) for item in records[bounded_offset:]][
+            :bounded_limit
+        ]
+        return {"items": items, "total": total, "limit": bounded_limit, "offset": bounded_offset}
+
+    def get_memory(self, memory_id: str) -> dict[str, Any]:
+        """Return one complete local memory record by stable ID."""
+        for item in self._conversation_records():
+            if item["memory_id"] == memory_id:
+                return item
+        raise KeyError(memory_id)
+
+    def set_memory_status(
+        self,
+        memory_id: str,
+        *,
+        status: str,
+        reason: str = "",
+        actor: str = "user",
+    ) -> dict[str, Any]:
+        """Append a forget/restore event and return the newly effective record."""
+        action = {"forgotten": "forget", "active": "restore"}.get(status)
+        if action is None:
+            raise ValueError("Unsupported memory status")
+        current = self.get_memory(memory_id)
+        if current["status"] == status:
+            return current
+        if status == "active":
+            self._ensure_restorable(current)
+        event = {
+            "event_id": f"mev_{uuid4().hex}",
+            "memory_id": memory_id,
+            "action": action,
+            "timestamp": datetime.now(UTC).isoformat(),
+            "reason": redact_text(reason.strip())[:500],
+            "actor": actor,
+        }
+        self._append_jsonl(self.memory_events_path, event)
+        updated = self.get_memory(memory_id)
+        if status == "forgotten":
+            self._schedule_sidecar_erasure(updated)
+        return updated
+
+    def _ensure_restorable(self, current: dict[str, Any]) -> None:
+        """Block restores that would fabricate sidecar state.
+
+        A forgotten memory whose erasure is still queued can simply cancel the
+        erasure. One that was already physically erased must be rebuilt through
+        an explicit, verified re-ingest; otherwise restore is refused.
+        """
+        vector = self.vector_memory
+        probe = getattr(vector, "erasure_event", None)
+        if not callable(probe):
+            return
+        event = probe(current["memory_id"])
+        if event is None:
+            return
+        erasure_status = event.get("status")
+        if erasure_status in {"pending", "processing", "failed", "unavailable"}:
+            cancel = getattr(vector, "cancel_erasure", None)
+            if callable(cancel):
+                cancel(current["memory_id"])
+            return
+        if erasure_status == "cancelled":
+            return
+        if erasure_status == "completed":
+            reingest = getattr(vector, "reingest", None)
+            if callable(reingest) and reingest(current["memory_id"]):
+                return
+            raise MemoryRestoreError(
+                "侧车副本已物理擦除且无法重新 ingest，这条记忆不可恢复。",
+                code="sidecar_erased_unrecoverable",
+            )
+
+    def _schedule_sidecar_erasure(self, record: dict[str, Any]) -> None:
+        """Queue physical sidecar erasure without blocking the forget."""
+        vector = self.vector_memory
+        enqueue = getattr(vector, "enqueue_erasure", None)
+        if not callable(enqueue):
+            return
+        try:
+            enqueue(
+                record["memory_id"],
+                scope=str(record.get("scope") or "global"),
+                project_id=record.get("project_id"),
+            )
+        except Exception:
+            logger.exception(
+                "Sidecar erasure enqueue failed; recall suppression remains"
+            )
+
+    def _sidecar_erasure_states(self) -> dict[str, str]:
+        vector = self.vector_memory
+        probe = getattr(vector, "erasure_states", None)
+        if not callable(probe):
+            return {}
+        try:
+            return probe()
+        except Exception:
+            logger.exception("Sidecar erasure states unavailable")
+            return {}
+
+    def _sidecar_erasure_signature(self) -> tuple[int, int] | None:
+        vector = self.vector_memory
+        probe = getattr(vector, "erasure_signature", None)
+        if not callable(probe):
+            return None
+        try:
+            return probe()
+        except Exception:  # noqa: BLE001 - a broken probe must not break the catalog
+            return None
+
+    def _record_scope_alias(self, path_project_id: str, portable_key: str) -> None:
+        """Persist a path-hash ↔ portable-key alias for compatible reads."""
+        path = self.root / "project_scope_aliases.json"
+        with self._conversation_lock:
+            try:
+                aliases = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                aliases = {}
+            if aliases.get(path_project_id) == portable_key:
+                return
+            aliases[path_project_id] = portable_key
+            temporary = path.with_suffix(".json.tmp")
+            temporary.write_text(
+                json.dumps(aliases, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            temporary.replace(path)
+
+    def _scope_aliases(self) -> dict[str, str]:
+        try:
+            aliases = json.loads(
+                (self.root / "project_scope_aliases.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return {str(key): str(value) for key, value in aliases.items()}
+
+    def _namespace_project_ids(self, namespace: str) -> set[str]:
+        """All project IDs accepted for one namespace.
+
+        Local alias entries cover memories this device wrote; cross-device
+        portable keys are accepted only through an explicit identity binding
+        whose local checkout resolves on this device.
+        """
+        requested = namespace.removeprefix("project:")
+        ids = {requested}
+        for path_id, portable in self._scope_aliases().items():
+            if requested in {path_id, portable}:
+                ids.update((path_id, portable))
+        store = self.identity_store
+        if store is not None:
+            try:
+                bindings = store.bindings()
+            except Exception:
+                logger.exception("Project identity bindings unavailable")
+                bindings = []
+            for binding in bindings:
+                local_path = store.resolve(str(binding["local_project_id"]))
+                if local_path is None:
+                    continue
+                normalized = str(local_path).replace("\\", "/").casefold()
+                local_path_id = hashlib.sha256(normalized.encode()).hexdigest()[:20]
+                portable = str(binding["portable_key"])
+                if requested in {local_path_id, portable}:
+                    ids.update((local_path_id, portable))
+        return ids
+
+    def _append_jsonl(self, path: Path, value: dict[str, Any]) -> None:
+        payload = json.dumps(redact_data(value), ensure_ascii=False) + "\n"
+        with self._conversation_lock, path.open("a", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+            self._records_cache_signature = None
+
+    def _conversation_records(self) -> list[dict[str, Any]]:
+        signature = (
+            self._file_signature(self.conversation_path),
+            self._file_signature(self.memory_events_path),
+            self._sidecar_erasure_signature(),
+        )
+        with self._conversation_lock:
+            if signature == self._records_cache_signature:
+                return [dict(item) for item in self._records_cache]
+            events: dict[str, dict[str, Any]] = {}
+            for event in self._read_jsonl(self.memory_events_path):
+                memory_id = str(event.get("memory_id") or "")
+                if memory_id and event.get("action") in {"forget", "restore"}:
+                    events[memory_id] = event
+            erasure_states = self._sidecar_erasure_states()
+            records: list[dict[str, Any]] = []
+            for raw in self._read_jsonl(self.conversation_path):
+                item = dict(raw)
+                memory_id = str(item.get("memory_id") or self._legacy_memory_id(item))
+                item["memory_id"] = memory_id
+                item.setdefault("scope", "global")
+                item.setdefault("project_id", None)
+                item.setdefault("project_path", None)
+                event = events.get(memory_id)
+                item["status"] = (
+                    "forgotten" if event and event.get("action") == "forget" else "active"
+                )
+                item["latest_event"] = event
+                item["sidecar_erasure"] = (
+                    erasure_states.get(
+                        memory_id, "recall_suppressed_not_physically_erased"
+                    )
+                    if item["status"] == "forgotten"
+                    else None
+                )
+                records.append(item)
+            self._records_cache_signature = signature
+            self._records_cache = records
+            return [dict(item) for item in records]
+
+    @staticmethod
+    def _file_signature(path: Path) -> tuple[int, int]:
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return (0, 0)
+        return (stat.st_mtime_ns, stat.st_size)
+
+    @staticmethod
+    def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+        if not path.exists():
+            return []
+        records = []
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                records.append(value)
+        return records
+
+    @staticmethod
+    def _legacy_memory_id(record: dict[str, Any]) -> str:
+        canonical = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return f"legacy_{hashlib.sha256(canonical.encode()).hexdigest()[:24]}"
+
+    @staticmethod
+    def _memory_search_text(item: dict[str, Any]) -> str:
+        return json.dumps(
+            {"user_input": item.get("user_input"), "result": item.get("result")},
+            ensure_ascii=False,
+        ).casefold()
+
+    @classmethod
+    def _memory_preview(cls, item: dict[str, Any]) -> dict[str, Any]:
+        result = item.get("result") if isinstance(item.get("result"), dict) else {}
+        answer = next(
+            (
+                str(result[key])
+                for key in ("result", "response", "content", "reply")
+                if result.get(key)
+            ),
+            "",
+        )
+        preview = f"{item.get('user_input', '')}\n{answer}".strip()
+        return {
+            key: item.get(key)
+            for key in (
+                "memory_id", "timestamp", "thread_id", "task_type", "agent", "scope",
+                "project_id", "project_path", "status", "latest_event", "sidecar_erasure",
+            )
+        } | {"preview": preview[:500]}
 
     def add_knowledge(self, name: str, content: str) -> Path:
         """Store a UTF-8 Markdown knowledge file using a safe filename."""
@@ -260,6 +630,34 @@ class MemoryManager:
                     "Derived knowledge deletion failed; Markdown deletion remains authoritative"
                 )
         return True
+
+    def list_knowledge(self, *, limit: int = 100, query: str = "") -> dict[str, Any]:
+        """List curated authoritative Markdown without exposing unbounded content."""
+        terms = self._search_terms(query) if query.strip() else []
+        items = []
+        for path in sorted(
+            self.knowledge_dir.glob("*.md"),
+            key=lambda item: item.stat().st_mtime,
+            reverse=True,
+        ):
+            content = path.read_text(encoding="utf-8", errors="replace")
+            searchable = f"{path.name}\n{content}".casefold()
+            if terms and not all(term in searchable for term in terms):
+                continue
+            items.append(
+                {
+                    "name": path.name,
+                    "title": self._knowledge_title(content, path.stem),
+                    "modified_at": datetime.fromtimestamp(
+                        path.stat().st_mtime, UTC
+                    ).isoformat(),
+                    "size_bytes": path.stat().st_size,
+                    "preview": content[:500],
+                    "source": "curated_knowledge_markdown",
+                }
+            )
+        bounded_limit = max(1, min(int(limit), 200))
+        return {"items": items[:bounded_limit], "total": len(items), "limit": bounded_limit}
 
     def knowledge_diagnostics(self) -> dict[str, Any]:
         """Describe the optional curated index independently from memory."""
@@ -438,14 +836,92 @@ class MemoryManager:
         limit: int = 5,
         namespace: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Retrieve semantic long-term memories when a backend is configured."""
-        if self.vector_memory is None:
-            return []
-        try:
-            return self.vector_memory.search(query, limit, namespace)
-        except Exception:
-            logger.exception("MemPalace recall failed; continuing without recalled context")
-            return []
+        """Merge authoritative scoped local recall with compatible sidecar results."""
+        effective_namespace = namespace or "global"
+        project_ids = (
+            self._namespace_project_ids(effective_namespace)
+            if effective_namespace.startswith("project:")
+            else None
+        )
+
+        def scope_matches(item: dict[str, Any]) -> bool:
+            scope = str(item.get("scope") or "global")
+            if scope == "global":
+                return True
+            return (
+                project_ids is not None
+                and scope == "project"
+                and str(item.get("project_id") or "") in project_ids
+            )
+
+        terms = self._search_terms(query)
+        records = self._conversation_records()
+        local: list[tuple[float, dict[str, Any]]] = []
+        for item in records:
+            if item["status"] != "active" or not scope_matches(item):
+                continue
+            text = self._memory_search_text(item)
+            score = sum(text.count(term) for term in terms)
+            if score <= 0:
+                continue
+            local.append(
+                (
+                    float(score),
+                    {
+                        "text": (
+                            f"用户：{item.get('user_input', '')}\n"
+                            f"Agent：{json.dumps(item.get('result', {}), ensure_ascii=False)}"
+                        )[:4000],
+                        "memory_id": item["memory_id"],
+                        "scope": item["scope"],
+                        "project_id": item.get("project_id"),
+                        "source": "bigbox_conversation_jsonl",
+                        "score": float(score),
+                    },
+                )
+            )
+        local.sort(key=lambda pair: pair[0], reverse=True)
+        merged = [item for _score, item in local[:limit]]
+        sidecar_safe = not any(
+            item["status"] == "forgotten" and scope_matches(item)
+            for item in records
+        )
+        if self.vector_memory is not None and sidecar_safe:
+            try:
+                semantic = self.vector_memory.search(query, limit, effective_namespace)
+                for item in semantic:
+                    if not scope_matches(item):
+                        continue
+                    memory_id = str(item.get("memory_id") or "")
+                    if memory_id:
+                        try:
+                            if self.get_memory(memory_id)["status"] == "forgotten":
+                                continue
+                        except KeyError:
+                            pass
+                    if any(
+                        memory_id and existing.get("memory_id") == memory_id
+                        for existing in merged
+                    ):
+                        continue
+                    merged.append(item)
+                    if len(merged) >= limit:
+                        break
+            except Exception:
+                logger.exception("MemPalace recall failed; continuing with local recall")
+        return merged[:limit]
+
+    @staticmethod
+    def _scope_matches(item: dict[str, Any], namespace: str) -> bool:
+        scope = str(item.get("scope") or "global")
+        if scope == "global":
+            return True
+        requested_project = namespace.removeprefix("project:")
+        return (
+            scope == "project"
+            and namespace.startswith("project:")
+            and str(item.get("project_id") or "") == requested_project
+        )
 
     def wake_up(self) -> str:
         """Load stable long-term identity context when available."""

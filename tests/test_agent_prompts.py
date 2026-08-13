@@ -44,3 +44,11 @@ def test_all_agents_load_their_runtime_markdown(monkeypatch, tmp_path):
     assert KnowledgeAgent().system_prompt == prompts["knowledge_agent.md"]
     assert WorkAgent().system_prompt == prompts["work_agent.md"]
     assert CreativeAgent().system_prompt == prompts["creative_agent.md"]
+
+
+def test_runtime_manager_prompt_allows_direct_execution_when_tools_are_bound():
+    prompt = ManagerAgent().system_prompt
+
+    assert "主 Agent 不执行具体产出工作" not in prompt
+    assert "执行归属为 Manager 时，必须直接完成具体产出" in prompt
+    assert "不能声称自己只有读取权限" in prompt

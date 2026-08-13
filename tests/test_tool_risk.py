@@ -7,6 +7,7 @@ import json
 from langchain_core.tools import StructuredTool
 
 from config.settings import Settings
+from core.worktrees import WorktreeManager
 from tools.defaults import build_agent_tools, build_workspace_tools
 from tools.registry import ToolRegistry
 from tools.risk import UNKNOWN_TOOL_RISK, ToolRisk, resolve_tool_risk, set_tool_risk
@@ -194,3 +195,26 @@ def test_all_default_tools_have_explicit_serializable_risk(
         assert tool.metadata and "bigbox_risk" in tool.metadata
         json.dumps(tool.metadata)
         assert resolve_tool_risk(tool, {}) != UNKNOWN_TOOL_RISK
+
+
+def test_structured_git_tools_have_action_specific_risks(tmp_path):
+    manager = WorktreeManager(
+        tmp_path / "managed",
+        tmp_path / "worktrees.sqlite",
+        allowed_project_roots=[tmp_path],
+    )
+    tools = {
+        tool.name: tool
+        for tool in build_workspace_tools(
+            Settings(_env_file=None, agent_workspace=tmp_path),
+            worktree_manager=manager,
+        )
+    }
+
+    assert resolve_tool_risk(tools["get_managed_worktree_diff"], {}).level == "read"
+    assert resolve_tool_risk(tools["stage_managed_worktree_paths"], {}).level == "write"
+    assert resolve_tool_risk(tools["commit_managed_worktree"], {}).approval == "always"
+    push = resolve_tool_risk(tools["push_managed_worktree"], {})
+    assert push.external_side_effect is True
+    assert push.approval == "always"
+    manager.close()

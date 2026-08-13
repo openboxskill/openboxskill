@@ -81,6 +81,115 @@ def test_retention_keeps_latest_runs_per_conversation(tmp_path):
     asyncio.run(exercise())
 
 
+def test_latest_open_run_exposes_only_semantic_boundary_metadata(tmp_path):
+    runtime = CheckpointRuntime(tmp_path / "checkpoints.sqlite")
+
+    async def exercise():
+        await runtime.record_run(
+            checkpoint_thread_id="thread:private-checkpoint",
+            conversation_thread_id="thread",
+            run_id="private-run-id",
+            status="recoverable",
+            last_node="work_agent",
+        )
+        boundary = await runtime.latest_open_run("thread")
+        missing = await runtime.latest_open_run("missing")
+        await runtime.shutdown()
+        return boundary, missing
+
+    boundary, missing = asyncio.run(exercise())
+
+    assert boundary["status"] == "recoverable"
+    assert boundary["last_node"] == "work_agent"
+    assert "run_id" not in boundary
+    assert "checkpoint_thread_id" not in boundary
+    assert missing is None
+
+
+def test_erase_conversation_removes_all_run_indexes_and_graph_state(tmp_path):
+    runtime = CheckpointRuntime(tmp_path / "checkpoints.sqlite")
+
+    async def exercise():
+        saver = await runtime.start()
+        assert saver is not None
+        for index in range(2):
+            checkpoint_thread_id = f"delete-thread:run-{index}"
+            await runtime.record_run(
+                checkpoint_thread_id=checkpoint_thread_id,
+                conversation_thread_id="delete-thread",
+                run_id=f"delete-run-{index}",
+                status="recoverable",
+            )
+            config = {
+                "configurable": {
+                    "thread_id": checkpoint_thread_id,
+                    "checkpoint_ns": "",
+                }
+            }
+            checkpoint = empty_checkpoint()
+            checkpoint["channel_values"] = {"sensitive": f"value-{index}"}
+            await saver.aput(
+                config,
+                checkpoint,
+                {"source": "input", "step": -1, "parents": {}},
+                {},
+            )
+
+        assert await runtime.erase_conversation("delete-thread") == 2
+        assert await runtime.get_status_by_run_id("delete-run-0") is None
+        assert await runtime.has_checkpoint("delete-thread:run-0") is False
+        assert await runtime.conversation_has_open_run("delete-thread") is False
+        await runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
+def test_start_reconciles_stale_running_runs_by_checkpoint_presence(tmp_path):
+    path = tmp_path / "checkpoints.sqlite"
+
+    async def seed():
+        runtime = CheckpointRuntime(path)
+        saver = await runtime.start()
+        assert saver is not None
+        await runtime.record_run(
+            checkpoint_thread_id="thread:with-checkpoint",
+            conversation_thread_id="thread",
+            run_id="with-checkpoint",
+            status="running",
+        )
+        await runtime.record_run(
+            checkpoint_thread_id="thread:without-checkpoint",
+            conversation_thread_id="thread",
+            run_id="without-checkpoint",
+            status="running",
+        )
+        config = {
+            "configurable": {
+                "thread_id": "thread:with-checkpoint",
+                "checkpoint_ns": "",
+            }
+        }
+        await saver.aput(
+            config,
+            empty_checkpoint(),
+            {"source": "input", "step": -1, "parents": {}},
+            {},
+        )
+        await runtime.shutdown()
+
+    async def verify():
+        runtime = CheckpointRuntime(path)
+        await runtime.start()
+        recoverable = await runtime.get_status_by_run_id("with-checkpoint")
+        failed = await runtime.get_status_by_run_id("without-checkpoint")
+        assert recoverable["status"] == "recoverable"
+        assert failed["status"] == "failed"
+        await runtime.shutdown()
+
+    asyncio.run(seed())
+    asyncio.run(verify())
+
+
 def test_graph_checkpoint_state_excludes_runtime_objects(tmp_path):
     runtime = build_graph(
         Settings(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from core.routing.policy import AgentRouter
 
@@ -20,6 +20,7 @@ class SubtaskState(TypedDict):
     status: str
     result: dict[str, Any]
     verification: dict[str, Any]
+    subagent_id: NotRequired[str]
 
 
 def _stable_id(request: str, index: int) -> str:

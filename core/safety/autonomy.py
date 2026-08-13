@@ -6,32 +6,10 @@ import re
 from typing import Any
 
 from core.execution import build_execution_contract
+from core.execution_intent import ACTION_MARKERS as EXECUTION_ACTION_MARKERS
+from core.execution_intent import analyze_execution_intent
 
-ACTION_MARKERS = (
-    "修改",
-    "创建",
-    "增加",
-    "删除",
-    "执行",
-    "运行",
-    "部署",
-    "接入",
-    "安装",
-    "修复",
-    "更新",
-    "升级",
-    "改代码",
-    "再改",
-    "写代码",
-)
-
-DELEGATION_TOOLS = {
-    "codex": "delegate_to_codex",
-    "kimi": "delegate_to_kimi_code",
-    "factory": "delegate_to_factory_droid",
-    "droid": "delegate_to_factory_droid",
-    "cursor": "delegate_to_cursor_cloud",
-}
+ACTION_MARKERS = EXECUTION_ACTION_MARKERS
 
 CONTINUATION_MARKERS = (
     "我验收一下",
@@ -63,11 +41,12 @@ def _promises_more_work(result: dict[str, Any]) -> bool:
 def build_execution_plan(request: str, task_type: str) -> dict[str, Any]:
     """Create a compact, auditable plan without another model call."""
     normalized = request.casefold()
+    signals = analyze_execution_intent(request)
     contract = build_execution_contract(request, task_type)
     requires_tools = (
         task_type in {"coding", "automation"}
         and (
-            any(marker in normalized for marker in ACTION_MARKERS)
+            signals.requires_action
             or any(marker in normalized for marker in ("读取", "审查", "检查"))
         )
         and not (
@@ -75,14 +54,7 @@ def build_execution_plan(request: str, task_type: str) -> dict[str, Any]:
             and not any(marker in normalized for marker in ("读取", "审查", "检查"))
         )
     )
-    required_tool = next(
-        (
-            tool_name
-            for marker, tool_name in DELEGATION_TOOLS.items()
-            if marker in normalized
-        ),
-        None,
-    )
+    required_tool = signals.delegation_tools[0] if signals.delegation_tools else None
     if not requires_tools:
         evidence_tools = []
     elif required_tool and required_tool in contract.allowed_tools:

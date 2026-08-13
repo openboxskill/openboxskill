@@ -9,9 +9,11 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
+from core.execution_intent import analyze_execution_intent
 from tools.risk import ToolRisk
 
 ExecutionIntent = Literal["read", "write", "execute", "destructive", "external"]
+CollaborationMode = Literal["plan", "build"]
 
 READ_TOOLS = frozenset(
     {
@@ -20,54 +22,77 @@ READ_TOOLS = frozenset(
         "read_web_page",
         "read_tool_output",
         "get_cursor_cloud_usage",
+        "get_managed_worktree_status",
+        "get_managed_worktree_diff",
+        "get_managed_pull_request",
+        "get_managed_pull_requests",
+        "plan_managed_pull_request_stack",
+        "spawn_subagent",
+        "send_subagent_message",
+        "list_sibling_subagents",
     }
 )
-WRITE_TOOLS = frozenset({"write_workspace_file"})
+WRITE_TOOLS = frozenset(
+    {
+        "write_workspace_file",
+        "stage_managed_worktree_paths",
+        "unstage_managed_worktree_paths",
+    }
+)
 EXECUTE_TOOLS = frozenset(
     {
         "run_project_command",
         "delegate_to_codex",
         "delegate_to_factory_droid",
         "delegate_to_kimi_code",
+        "commit_managed_worktree",
     }
 )
 DESTRUCTIVE_TOOLS = frozenset({"delete_workspace_path"})
-EXTERNAL_TOOLS = frozenset({"call_n8n_webhook", "delegate_to_cursor_cloud"})
-
-_READ_ONLY_MARKERS = (
-    "只读",
-    "只读取",
-    "只分析",
-    "不要修改",
-    "无需修改",
-    "不修改",
-    "不要执行",
-    "无需执行",
-    "不执行",
-    "不要删除",
+EXTERNAL_TOOLS = frozenset(
+    {
+        "call_n8n_webhook",
+        "delegate_to_cursor_cloud",
+        "push_managed_worktree",
+        "create_managed_pull_request",
+        "update_managed_pull_request",
+        "merge_managed_pull_request",
+        "update_managed_pull_request_collaboration",
+        "enqueue_managed_pull_request",
+        "dequeue_managed_pull_request",
+        "update_managed_pull_request_branch",
+        "batch_update_managed_pull_request_collaboration",
+        "update_managed_pull_request_review_thread",
+        "update_managed_pull_request_file_viewed",
+        "retry_managed_pull_request_merge_group_failed_jobs",
+        "refresh_managed_pull_request_stack",
+    }
 )
-_WRITE_MARKERS = (
-    "修改",
-    "再改",
-    "创建",
-    "增加",
-    "新增",
-    "写入",
-    "更新",
-    "修复",
-    "实现",
-    "保存",
+GIT_DELIVERY_TOOLS = frozenset(
+    {
+        "get_managed_worktree_status",
+        "get_managed_worktree_diff",
+        "stage_managed_worktree_paths",
+        "unstage_managed_worktree_paths",
+        "commit_managed_worktree",
+        "push_managed_worktree",
+        "create_managed_pull_request",
+        "get_managed_pull_request",
+        "get_managed_pull_requests",
+        "update_managed_pull_request",
+        "merge_managed_pull_request",
+        "update_managed_pull_request_collaboration",
+        "enqueue_managed_pull_request",
+        "dequeue_managed_pull_request",
+        "update_managed_pull_request_branch",
+        "batch_update_managed_pull_request_collaboration",
+        "plan_managed_pull_request_stack",
+        "update_managed_pull_request_review_thread",
+        "update_managed_pull_request_file_viewed",
+        "retry_managed_pull_request_merge_group_failed_jobs",
+        "refresh_managed_pull_request_stack",
+    }
 )
-_EXECUTE_MARKERS = ("执行", "运行", "测试", "验证", "构建", "安装", "编译")
-_DELETE_MARKERS = ("删除", "移除", "清理掉")
-_EXTERNAL_MARKERS = ("n8n", "webhook", "cursor cloud", "云端", "部署", "发布")
-_DELEGATION_MARKERS = {
-    "codex": "delegate_to_codex",
-    "factory": "delegate_to_factory_droid",
-    "droid": "delegate_to_factory_droid",
-    "kimi": "delegate_to_kimi_code",
-}
-
 
 @dataclass(frozen=True, slots=True)
 class ToolGrant:
@@ -134,6 +159,7 @@ class ExecutionContract:
     """Typed statement of what one autonomous run may attempt and prove."""
 
     goal: str
+    collaboration_mode: CollaborationMode
     intents: tuple[ExecutionIntent, ...]
     allowed_tools: tuple[str, ...]
     argument_constraints: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -229,26 +255,157 @@ def build_execution_contract(
     *,
     catalog: set[str] | None = None,
     catalog_risks: dict[str, ToolRisk] | None = None,
+    collaboration_mode: CollaborationMode = "build",
 ) -> ExecutionContract:
     """Derive least privilege from user-authored intent, never planner evidence."""
     normalized = request.casefold()
-    read_only = any(marker in normalized for marker in _READ_ONLY_MARKERS)
+    pr_collaboration_requested = (
+        "pr" in normalized or "pull request" in normalized
+    ) and any(
+        marker in normalized
+        for marker in ("评审人", "reviewer", "标签", "label", "里程碑", "milestone")
+    )
+    pr_batch_collaboration_requested = pr_collaboration_requested and any(
+        marker in normalized for marker in ("批量", "一批", "batch", "多个 pr", "多个 pull request")
+    )
+    pr_branch_update_requested = (
+        "pr" in normalized or "pull request" in normalized
+    ) and (
+        any(marker in normalized for marker in ("update branch", "update-branch"))
+        or (
+            "分支" in normalized
+            and any(marker in normalized for marker in ("更新", "同步", "rebase"))
+        )
+    )
+    pr_queue_requested = (
+        "合并队列" in normalized
+        or "merge queue" in normalized
+        or "mergequeue" in normalized
+    ) and ("pr" in normalized or "pull request" in normalized)
+    pr_dequeue_requested = pr_queue_requested and any(
+        marker in normalized
+        for marker in ("退出", "移出", "移除", "取消", "remove", "dequeue")
+    )
+    pr_review_thread_requested = (
+        "pr" in normalized or "pull request" in normalized
+    ) and any(
+        marker in normalized
+        for marker in ("review thread", "review-thread", "评审讨论", "代码讨论", "解决讨论", "重新打开讨论")
+    )
+    pr_file_viewed_requested = (
+        "pr" in normalized or "pull request" in normalized
+    ) and any(
+        marker in normalized
+        for marker in ("file viewed", "viewed state", "文件已查看", "文件未查看", "标记看过")
+    )
+    pr_stack_requested = any(
+        marker in normalized for marker in ("pr stack", "pull request stack", "stacked pr", "整栈", "堆叠 pr")
+    )
+    pr_stack_refresh_requested = pr_stack_requested and any(
+        marker in normalized for marker in ("更新", "同步", "refresh", "rebase", "merge")
+    )
+    pr_merge_group_retry_requested = (
+        "pr" in normalized or "pull request" in normalized
+    ) and any(
+        marker in normalized
+        for marker in (
+            "merge group", "merge-group", "合并组", "重跑失败检查",
+            "重试失败检查", "rerun failed", "retry failed",
+        )
+    )
+    signals = analyze_execution_intent(request)
+    if collaboration_mode not in {"plan", "build"}:
+        raise ValueError("Collaboration mode must be plan or build")
+    read_only = signals.read_only or collaboration_mode == "plan"
     intents: set[ExecutionIntent] = {"read"}
     allowed: set[str] = set(READ_TOOLS)
     constraints: dict[str, dict[str, Any]] = {}
 
     if not read_only and task_type in {"coding", "automation"}:
-        if any(marker in normalized for marker in _WRITE_MARKERS):
+        if signals.write:
             intents.add("write")
-            allowed.update(WRITE_TOOLS)
-        if any(marker in normalized for marker in _EXECUTE_MARKERS):
+            allowed.add("write_workspace_file")
+            if "unstage" in normalized or "取消暂存" in normalized:
+                allowed.add("unstage_managed_worktree_paths")
+            elif "stage" in normalized or "暂存" in normalized:
+                allowed.add("stage_managed_worktree_paths")
+        if signals.execute:
             intents.add("execute")
             allowed.add("run_project_command")
-        for marker, tool_name in _DELEGATION_MARKERS.items():
-            if marker in normalized:
-                intents.add("execute")
-                allowed.add(tool_name)
-        if any(marker in normalized for marker in _DELETE_MARKERS):
+            if "commit" in normalized or "提交" in normalized:
+                allowed.add("commit_managed_worktree")
+            if "push" in normalized or "推送" in normalized:
+                allowed.add("push_managed_worktree")
+            if (
+                "pull request" in normalized
+                or "创建 pr" in normalized
+                or "提交 pr" in normalized
+            ):
+                allowed.add("create_managed_pull_request")
+            if "更新 pr" in normalized or "update pr" in normalized:
+                allowed.add(
+                    "update_managed_pull_request_branch"
+                    if pr_branch_update_requested else "update_managed_pull_request"
+                )
+            if "合并 pr" in normalized or "merge pr" in normalized:
+                allowed.add("merge_managed_pull_request")
+            if pr_collaboration_requested:
+                allowed.add(
+                    "batch_update_managed_pull_request_collaboration"
+                    if pr_batch_collaboration_requested
+                    else "update_managed_pull_request_collaboration"
+                )
+            if pr_queue_requested:
+                allowed.add(
+                    "dequeue_managed_pull_request"
+                    if pr_dequeue_requested else "enqueue_managed_pull_request"
+                )
+            if pr_review_thread_requested:
+                allowed.add("update_managed_pull_request_review_thread")
+            if pr_file_viewed_requested:
+                allowed.add("update_managed_pull_request_file_viewed")
+            if pr_stack_refresh_requested:
+                allowed.add("refresh_managed_pull_request_stack")
+            if pr_merge_group_retry_requested:
+                allowed.add("retry_managed_pull_request_merge_group_failed_jobs")
+        if ("更新 pr" in normalized or "update pr" in normalized) and not pr_branch_update_requested:
+            intents.update({"execute", "external"})
+            allowed.add("update_managed_pull_request")
+        if pr_branch_update_requested:
+            intents.update({"execute", "external"})
+            allowed.add("update_managed_pull_request_branch")
+        if "合并 pr" in normalized or "merge pr" in normalized:
+            intents.update({"execute", "external"})
+            allowed.add("merge_managed_pull_request")
+        if pr_collaboration_requested:
+            intents.update({"execute", "external"})
+            allowed.add(
+                "batch_update_managed_pull_request_collaboration"
+                if pr_batch_collaboration_requested
+                else "update_managed_pull_request_collaboration"
+            )
+        if pr_queue_requested:
+            intents.update({"execute", "external"})
+            allowed.add(
+                "dequeue_managed_pull_request"
+                if pr_dequeue_requested else "enqueue_managed_pull_request"
+            )
+        if pr_review_thread_requested:
+            intents.update({"execute", "external"})
+            allowed.add("update_managed_pull_request_review_thread")
+        if pr_file_viewed_requested:
+            intents.update({"execute", "external"})
+            allowed.add("update_managed_pull_request_file_viewed")
+        if pr_stack_refresh_requested:
+            intents.update({"execute", "external"})
+            allowed.add("refresh_managed_pull_request_stack")
+        if pr_merge_group_retry_requested:
+            intents.update({"execute", "external"})
+            allowed.add("retry_managed_pull_request_merge_group_failed_jobs")
+        for tool_name in signals.delegation_tools:
+            intents.add("execute")
+            allowed.add(tool_name)
+        if signals.destructive:
             intents.add("destructive")
             allowed.update(DESTRUCTIVE_TOOLS)
             target = _extract_delete_target(request)
@@ -257,7 +414,7 @@ def build_execution_contract(
                     "required_arguments": ["path"],
                     "exact_paths": [target],
                 }
-        if any(marker in normalized for marker in _EXTERNAL_MARKERS):
+        if signals.external:
             intents.add("external")
             if "n8n" in normalized or "webhook" in normalized:
                 allowed.add("call_n8n_webhook")
@@ -268,6 +425,8 @@ def build_execution_contract(
         allowed.intersection_update(catalog)
     if catalog_risks is not None:
         for tool_name, risk in catalog_risks.items():
+            if tool_name in GIT_DELIVERY_TOOLS and tool_name not in allowed:
+                continue
             if risk.level not in intents:
                 continue
             if risk.external_side_effect and "external" not in intents:
@@ -281,6 +440,7 @@ def build_execution_contract(
     )
     return ExecutionContract(
         goal=request,
+        collaboration_mode=collaboration_mode,
         intents=tuple(sorted(intents)),
         allowed_tools=tuple(sorted(allowed)),
         argument_constraints=constraints,

@@ -3,13 +3,29 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 
+from core.session_lifecycle import (
+    SessionDeleteBusy,
+    SessionDeleteLinkedAutomations,
+    SessionDeleteLinkedWorktrees,
+    SessionDeleteNotArchived,
+    SessionDeleteNotFound,
+    SessionDeleteRecoverable,
+    delete_session_permanently,
+)
 from web.dependencies import AppServices
-from web.schemas import KnowledgeNoteRequest, MobileProjectTreeRequest
+from web.schemas import (
+    CollaborationModeRequest,
+    KnowledgeNoteRequest,
+    MobileProjectTreeRequest,
+    SessionMetadataRequest,
+)
+from web.session_views import project_effective_task_permissions
 
 
 def create_mobile_router(services: AppServices) -> APIRouter:
@@ -61,20 +77,49 @@ def create_mobile_router(services: AppServices) -> APIRouter:
     def mobile_history(request: Request) -> dict[str, Any]:
         """Return the bounded authoritative phone thread to the local connector."""
         session = request.app.state.container.runtime.context_engine.sessions.load("remote-mobile")
-        messages = [
-            {
+        messages = []
+        for item in session.get("messages", [])[-100:]:
+            if item.get("role") not in {"user", "assistant"}:
+                continue
+            if not str(item.get("content", "")).strip() and not item.get("withdrawn"):
+                continue
+            entry: dict[str, Any] = {
                 "id": str(item.get("id") or uuid4()),
                 "role": str(item.get("role")),
-                "content": str(item.get("content", "")),
+                "content": "" if item.get("withdrawn") else str(item.get("content", "")),
             }
-            for item in session.get("messages", [])[-100:]
-            if item.get("role") in {"user", "assistant"} and str(item.get("content", "")).strip()
-        ]
+            entry.update(
+                {
+                    key: item[key]
+                    for key in ("withdrawn", "withdrawn_at", "quote", "queued_at")
+                    if key in item
+                }
+            )
+            messages.append(entry)
         return {
             "type": "history",
             "messages": messages,
             "updated_at": session.get("updated_at"),
         }
+
+    @router.post("/api/messages/{message_id}/withdraw")
+    def withdraw_message(message_id: str, request: Request) -> dict[str, Any]:
+        """Mark a message as withdrawn without deleting it."""
+        sessions = request.app.state.container.runtime.context_engine.sessions
+        thread_id = "remote-mobile"
+        session = sessions.load(thread_id)
+        messages = session.get("messages", [])
+        found = False
+        for msg in messages:
+            if msg.get("id") == message_id:
+                msg["withdrawn"] = True
+                msg["withdrawn_at"] = datetime.now(UTC).isoformat()
+                found = True
+                break
+        if not found:
+            raise HTTPException(status_code=404, detail="Message not found")
+        sessions.save(thread_id, messages, session.get("state"))
+        return {"status": "withdrawn", "message_id": message_id}
 
     @router.post("/api/mobile-projects")
     def mobile_projects() -> dict[str, Any]:
@@ -89,55 +134,132 @@ def create_mobile_router(services: AppServices) -> APIRouter:
     @router.post("/api/mobile-project-tree")
     def mobile_project_tree(payload: MobileProjectTreeRequest) -> dict[str, Any]:
         try:
-            result = project_catalog.tree(payload.project_path, payload.relative_path)
+            result = project_catalog.tree(
+                payload.project_path,
+                payload.relative_path,
+                project_id=payload.project_id,
+                project_host_id=payload.project_host_id,
+                portable_key=payload.portable_key,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"type": "project_tree", **result}
 
-    @router.get("/api/history")
-    def history(
-        request: Request,
-        limit: int = Query(default=20, ge=1, le=100),
-    ) -> dict[str, Any]:
-        records = request.app.state.container.runtime.memory.get_conversations(1000)
-        latest_by_thread: dict[str, dict[str, Any]] = {}
-        unthreaded: list[dict[str, Any]] = []
-        for record in reversed(records):
-            thread_id = record.get("thread_id")
-            if isinstance(thread_id, str) and thread_id:
-                latest_by_thread.setdefault(thread_id, record)
-            else:
-                unthreaded.append(record)
-        summaries = [*latest_by_thread.values(), *unthreaded]
-        summaries.sort(
-            key=lambda item: str(item.get("timestamp") or ""),
-            reverse=True,
-        )
-        items = []
-        sessions = request.app.state.container.runtime.context_engine.sessions
-        for summary in summaries[:limit]:
-            item = dict(summary)
-            thread_id = item.get("thread_id")
-            if isinstance(thread_id, str) and thread_id:
-                saved_session = sessions.load(thread_id)
-                state = saved_session.get("state") or {}
-                item["project_context"] = state.get("project_context") or {}
-                item["message_count"] = len(saved_session.get("messages") or [])
-                item["source"] = "mobile" if thread_id.startswith("remote-mobile") else "desktop"
-            items.append(item)
-        return {"items": items, "count": len(items)}
-
     @router.get("/api/sessions/{thread_id}")
     def session(thread_id: str, request: Request) -> dict[str, Any]:
         """Restore one complete persisted Context Engine thread."""
-        return request.app.state.container.runtime.context_engine.sessions.load(thread_id)
+        sessions = request.app.state.container.runtime.context_engine.sessions
+        saved = project_effective_task_permissions(sessions.load(thread_id), services)
+        if saved.get("metadata", {}).get("deleted"):
+            raise HTTPException(status_code=410, detail="Session was permanently deleted")
+        return {
+            **saved,
+            "goal": request.app.state.container.runtime.goal_store.current(thread_id) or {},
+        }
+
+    @router.patch("/api/sessions/{thread_id}")
+    async def update_session(
+        thread_id: str,
+        payload: SessionMetadataRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """Rename, pin, archive, or restore one local task."""
+        changes = payload.model_dump(exclude_unset=True)
+        if not changes:
+            raise HTTPException(status_code=422, detail="At least one metadata field is required")
+        sessions = request.app.state.container.runtime.context_engine.sessions
+        try:
+            if "archived" in changes:
+                updated = services.message_queue.mutate_if_idle(
+                    thread_id,
+                    lambda: sessions.update_metadata(thread_id, **changes),
+                )
+                if updated is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Active or queued sessions cannot change archive state",
+                    )
+            else:
+                updated = sessions.update_metadata(thread_id, **changes)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        if changes.get("archived") is True:
+            project_context = updated.get("state", {}).get("project_context") or {}
+            hook_cwd = Path(
+                project_context.get("project_path")
+                or request.state.runtime.permission_workspace
+            ).resolve()
+            await request.state.runtime.hook_manager.finish_session(
+                thread_id,
+                cwd=hook_cwd,
+                reason="archived",
+            )
+        return updated
+
+    @router.put("/api/sessions/{thread_id}/mode")
+    async def update_collaboration_mode(
+        thread_id: str,
+        payload: CollaborationModeRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """Persist Plan/Build mode only while the task is idle."""
+        runtime = request.app.state.container.runtime
+        if await runtime.checkpoints.conversation_has_open_run(thread_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Active or queued sessions cannot change collaboration mode",
+            )
+        sessions = runtime.context_engine.sessions
+        try:
+            updated = services.message_queue.mutate_if_idle(
+                thread_id,
+                lambda: sessions.set_collaboration_mode(thread_id, payload.mode),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=410, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Active or queued sessions cannot change collaboration mode",
+            )
+        return updated
 
     @router.delete("/api/sessions/{thread_id}", status_code=204)
-    def delete_session(thread_id: str, request: Request) -> Response:
-        """Delete authoritative messages and the derived summary together."""
-        sessions = request.app.state.container.runtime.context_engine.sessions
-        if not sessions.delete(thread_id):
-            raise HTTPException(status_code=404, detail="Session not found")
+    async def delete_session(thread_id: str, request: Request) -> Response:
+        """Erase an archived idle Session while retaining a content-free tombstone."""
+        try:
+            await delete_session_permanently(
+                container=request.app.state.container,
+                message_queue=services.message_queue,
+                thread_id=thread_id,
+                runtime=request.state.runtime,
+            )
+        except SessionDeleteNotFound as exc:
+            raise HTTPException(status_code=404, detail="Session not found") from exc
+        except SessionDeleteNotArchived as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Session must be archived before deletion",
+            ) from exc
+        except SessionDeleteBusy as exc:
+            raise HTTPException(status_code=409, detail="Active sessions cannot be deleted") from exc
+        except SessionDeleteRecoverable as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Recoverable sessions cannot be deleted",
+            ) from exc
+        except SessionDeleteLinkedAutomations as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Delete or retarget linked automations first",
+            ) from exc
+        except SessionDeleteLinkedWorktrees as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Remove linked worktrees first",
+            ) from exc
         return Response(status_code=204)
 
     return router

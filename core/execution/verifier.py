@@ -122,7 +122,14 @@ class AdaptiveVerifier:
         self.usage = usage
         self.usage_provider = usage_provider
 
-    async def verify(self, plan: dict, result: dict, iteration: int) -> dict:
+    async def verify(
+        self,
+        plan: dict,
+        result: dict,
+        iteration: int,
+        *,
+        decision_model: BaseChatModel | None = None,
+    ) -> dict:
         mandatory = enforce_verification_invariants(plan, result, iteration)
         if mandatory is not None:
             return {**mandatory, "verification_mode": "invariant"}
@@ -131,14 +138,14 @@ class AdaptiveVerifier:
         should_judge = (
             rule["status"] == "complete"
             and self.mode != "rule"
-            and self.decision_model is not None
+            and (decision_model or self.decision_model) is not None
             and (self.mode == "llm" or _is_complex(plan))
         )
         if not should_judge:
             return {**rule, "verification_mode": "rule"}
 
         verdict = await ainvoke_structured(
-            self.decision_model,
+            decision_model or self.decision_model,
             LLMVerificationVerdict,
             system=(
                 "Judge whether the supplied result substantively completes the plan. "
@@ -149,6 +156,8 @@ class AdaptiveVerifier:
             usage_provider=self.usage_provider,
             usage_kind="verifier_decision",
             timeout_seconds=self.timeout_seconds,
+            usage_outcome=lambda verdict: verdict.status if verdict is not None else None,
+            usage_extra={"model_tier": "fast", "task_type": "verification"},
         )
         if verdict is None:
             return {

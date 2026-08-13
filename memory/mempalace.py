@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import logging
@@ -14,7 +15,7 @@ import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import uuid4
 
 from core.safety.trust import redact_data, redact_text
@@ -88,6 +89,10 @@ def _is_worth_archiving(user_input: str, agent_content: str) -> bool:
     return bool(agent_stripped and agent_stripped not in ("{}", "null", "None"))
 
 
+class EraseUnsupportedError(RuntimeError):
+    """The sidecar backend verifiably lacks physical deletion support."""
+
+
 class MemPalaceMemory:
     """Archive turns asynchronously and retrieve through the MemoryStack."""
 
@@ -103,6 +108,7 @@ class MemPalaceMemory:
         background_ingest: bool = True,
         timeout_seconds: int = 120,
         wake_up_max_characters: int = 4_000,
+        erasure_dir: str | Path | None = None,
     ) -> None:
         if not wing.strip():
             raise ValueError("MemPalace wing must not be empty")
@@ -122,6 +128,14 @@ class MemPalaceMemory:
         self._worker: threading.Thread | None = None
         self._closing = threading.Event()
         self._wake_up_cache: str | None = None
+        self.erasure_dir = (
+            Path(erasure_dir)
+            if erasure_dir
+            else self.outbox_dir.parent / "mempalace_erasure"
+        )
+        self.erasure_dir.mkdir(parents=True, exist_ok=True)
+        self._erasure_drain_lock = threading.Lock()
+        self._capabilities_cache: dict[str, Any] | None = None
 
     @staticmethod
     def is_available() -> bool:
@@ -142,8 +156,35 @@ class MemPalaceMemory:
         limit: int = 5,
         namespace: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Run scoped L3 semantic search and preserve result provenance."""
-        wing = self.wing
+        """Search global plus the requested project wing without cross-project reads."""
+        project_id = (
+            namespace.removeprefix("project:")
+            if namespace and namespace.startswith("project:")
+            else None
+        )
+        wings = [self.wing]
+        if project_id:
+            wings.append(self._project_wing(project_id))
+        memories: list[dict[str, Any]] = []
+        errors = []
+        for wing in wings:
+            try:
+                items = self._search_wing(query, wing=wing, limit=limit)
+            except Exception as exc:  # noqa: BLE001 - one wing must not hide another
+                errors.append(exc)
+                continue
+            scope = "project" if wing != self.wing else "global"
+            for item in items:
+                item.setdefault("scope", scope)
+                item.setdefault("project_id", project_id if scope == "project" else None)
+                item.setdefault("requested_by", namespace)
+                memories.append(item)
+        if not memories and len(errors) == len(wings) and errors:
+            raise errors[0]
+        return memories[:limit]
+
+    def _search_wing(self, query: str, *, wing: str, limit: int) -> list[dict[str, Any]]:
+        """Run one L3 search; topical rooms remain mining-owned."""
         # Conversation mining assigns topical rooms. Agent names are caller
         # provenance, not valid room names, so do not incorrectly filter them.
         room = None
@@ -179,8 +220,13 @@ class MemPalaceMemory:
             item.setdefault("wing", wing)
             item.setdefault("room", room)
             item.setdefault("layer", "L3")
-            item.setdefault("requested_by", namespace)
         return memories[:limit]
+
+    def _project_wing(self, project_id: str) -> str:
+        safe_id = "".join(character for character in project_id if character.isalnum())[:32]
+        if not safe_id:
+            raise ValueError("Project memory namespace is invalid")
+        return f"{self.wing}-project-{safe_id}"
 
     def wake_up(self) -> str:
         """Load and cache bounded L0/L1 identity and essential-story context."""
@@ -205,6 +251,7 @@ class MemPalaceMemory:
         user_input: str,
         agent: str,
         result: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         """Atomically enqueue a verbatim turn for background mining.
 
@@ -253,6 +300,9 @@ class MemPalaceMemory:
 
         # --- Write inbox transcript + outbox event -------------------------
         timestamp = datetime.now(UTC)
+        safe_metadata = redact_data(dict(metadata or {}))
+        project_id = str(safe_metadata.get("project_id") or "")
+        wing = self._project_wing(project_id) if project_id else self.wing
         event_id = f"{timestamp.strftime('%Y%m%dT%H%M%S%fZ')}-{uuid4().hex[:8]}"
         transcript = self.inbox_dir / f"{event_id}-{agent}.md"
         transcript.write_text(
@@ -260,8 +310,11 @@ class MemPalaceMemory:
                 "# Bigbox Agent conversation\n"
                 f"- event_id: {event_id}\n"
                 f"- timestamp: {timestamp.isoformat()}\n"
-                f"- wing: {self.wing}\n"
+                f"- wing: {wing}\n"
                 f"- agent: {agent}\n"
+                f"- memory_id: {safe_metadata.get('memory_id', '')}\n"
+                f"- scope: {safe_metadata.get('scope', 'global')}\n"
+                f"- project_id: {project_id}\n"
                 f"## User\n{safe_user_input}\n"
                 "## Agent\n"
                 f"{agent_content}\n"
@@ -275,7 +328,10 @@ class MemPalaceMemory:
             "updated_at": timestamp.isoformat(),
             "attempts": 0,
             "agent": agent,
-            "wing": self.wing,
+            "wing": wing,
+            "memory_id": safe_metadata.get("memory_id"),
+            "scope": safe_metadata.get("scope", "global"),
+            "project_id": project_id or None,
             "source_dir": str(self.inbox_dir.resolve()),
             "source_file": str(transcript.resolve()),
             "error": None,
@@ -356,13 +412,331 @@ class MemPalaceMemory:
             "wing": self.wing,
         }
 
+    # ------------------------------------------------------------------
+    # Physical erasure: capability probe, erase outbox, and receipts
+    # ------------------------------------------------------------------
+    _ERASURE_MAX_ATTEMPTS: ClassVar[int] = 5
+    _ERASURE_STATUS_MAP: ClassVar[dict[str, str]] = {
+        "pending": "erase_pending",
+        "processing": "erase_processing",
+        "failed": "erase_failed",
+        "completed": "erased",
+        "unavailable": "erase_unavailable",
+        "cancelled": "recall_suppressed_not_physically_erased",
+    }
+
+    def capabilities(self, *, force: bool = False) -> dict[str, Any]:
+        """Probe sidecar deletion support; unavailable is never cached."""
+        if self._capabilities_cache is not None and not force:
+            return dict(self._capabilities_cache)
+        if not self.sidecar_available():
+            result: dict[str, Any] = {
+                "status": "unavailable",
+                "reason": "sidecar_not_configured",
+            }
+        else:
+            try:
+                probed = self._run_bridge_op("capabilities")
+            except Exception as exc:
+                logger.exception("MemPalace capability probe failed")
+                result = {
+                    "status": "unavailable",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                }
+            else:
+                result = dict(probed or {})
+                result.setdefault("status", "unavailable")
+        if result.get("status") != "unavailable":
+            self._capabilities_cache = result
+        return dict(result)
+
+    def enqueue_erasure(
+        self,
+        memory_id: str,
+        *,
+        scope: str = "global",
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Durably queue a physical sidecar erase for one stable memory ID."""
+        memory_id = str(memory_id)
+        event_id = f"erase-{hashlib.sha256(memory_id.encode()).hexdigest()[:20]}"
+        existing = self._read_erasure_event(event_id)
+        if existing is not None and existing.get("status") in {
+            "pending",
+            "processing",
+            "failed",
+            "unavailable",
+        }:
+            return existing
+        timestamp = datetime.now(UTC).isoformat()
+        cycle = int((existing or {}).get("cycle", 0)) + 1
+        event = {
+            "id": event_id,
+            "kind": "erase",
+            "cycle": cycle,
+            "status": "pending",
+            "memory_id": memory_id,
+            "idempotency_key": f"{memory_id}:{cycle}",
+            "scope": scope or "global",
+            "project_id": project_id,
+            "source_files": self._transcripts_for(memory_id),
+            "created_at": (existing or {}).get("created_at", timestamp),
+            "updated_at": timestamp,
+            "attempts": 0,
+            "error": None,
+            "receipt": None,
+        }
+        self._write_erasure_event(event)
+        if self.background_ingest:
+            self._schedule_drain()
+        return event
+
+    def drain_erasure(self, limit: int | None = None) -> dict[str, int]:
+        """Process queued erasures; safe to call after a crash."""
+        with self._erasure_drain_lock:
+            counts = {"completed": 0, "failed": 0}
+            processed = 0
+            for path in sorted(self.erasure_dir.glob("*.json")):
+                if limit is not None and processed >= limit:
+                    break
+                event = self._read_erasure_event(path.stem)
+                if event is None:
+                    continue
+                status = event.get("status")
+                if status in {"completed", "cancelled", "unavailable"}:
+                    continue
+                if int(event.get("attempts", 0)) >= self._ERASURE_MAX_ATTEMPTS:
+                    continue
+                processed += 1
+                event["status"] = "processing"
+                event["attempts"] = int(event.get("attempts", 0)) + 1
+                event["updated_at"] = datetime.now(UTC).isoformat()
+                self._write_erasure_event(event)
+                try:
+                    self._erase_event(event)
+                except EraseUnsupportedError as exc:
+                    event["status"] = "unavailable"
+                    event["error"] = redact_text(str(exc))
+                    counts["failed"] += 1
+                except Exception as exc:
+                    event["status"] = "failed"
+                    event["error"] = redact_text(f"{type(exc).__name__}: {exc}")
+                    counts["failed"] += 1
+                    logger.exception("MemPalace erasure failed for %s", event["id"])
+                else:
+                    event["status"] = "completed"
+                    event["error"] = None
+                    counts["completed"] += 1
+                event["updated_at"] = datetime.now(UTC).isoformat()
+                self._write_erasure_event(event)
+            return counts
+
+    def erasure_event(self, memory_id: str) -> dict[str, Any] | None:
+        """Return the durable erasure event for one memory, when present."""
+        event_id = f"erase-{hashlib.sha256(str(memory_id).encode()).hexdigest()[:20]}"
+        return self._read_erasure_event(event_id)
+
+    def erasure_states(self) -> dict[str, str]:
+        """Map memory IDs to their latest physical-erasure state."""
+        states: dict[str, str] = {}
+        for path in sorted(self.erasure_dir.glob("*.json")):
+            event = self._read_erasure_event(path.stem)
+            if event is None or not event.get("memory_id"):
+                continue
+            states[str(event["memory_id"])] = self._ERASURE_STATUS_MAP.get(
+                str(event.get("status")), "erase_unknown"
+            )
+        return states
+
+    def erasure_signature(self) -> tuple[int, int]:
+        """Cheap change detector so catalogs notice erasure transitions."""
+        count = 0
+        latest = 0
+        for path in self.erasure_dir.glob("*.json"):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            count += 1
+            latest = max(latest, stat.st_mtime_ns)
+        return (count, latest)
+
+    def cancel_erasure(self, memory_id: str) -> bool:
+        """Cancel a not-yet-completed erasure; completed erasures stand."""
+        event = self.erasure_event(memory_id)
+        if event is None:
+            return False
+        if event.get("status") not in {"pending", "failed", "unavailable"}:
+            return False
+        event["status"] = "cancelled"
+        event["updated_at"] = datetime.now(UTC).isoformat()
+        self._write_erasure_event(event)
+        return True
+
+    def reingest(self, memory_id: str) -> bool:
+        """Re-mine retained transcripts to rebuild an erased sidecar copy."""
+        sources = self._transcripts_for(memory_id)
+        if not sources:
+            return False
+        timestamp = datetime.now(UTC)
+        created: list[str] = []
+        for source in sources:
+            frontmatter = self._transcript_frontmatter(Path(source))
+            event_id = f"reingest-{timestamp.strftime('%Y%m%dT%H%M%S%fZ')}-{uuid4().hex[:8]}"
+            event = {
+                "id": event_id,
+                "status": "pending",
+                "created_at": timestamp.isoformat(),
+                "updated_at": timestamp.isoformat(),
+                "attempts": 0,
+                "agent": frontmatter.get("agent", "bigbox"),
+                "wing": frontmatter.get("wing", self.wing),
+                "memory_id": str(memory_id),
+                "scope": frontmatter.get("scope", "global"),
+                "project_id": frontmatter.get("project_id") or None,
+                "source_dir": str(Path(source).parent),
+                "source_file": source,
+                "error": None,
+            }
+            self._write_event(event)
+            created.append(event_id)
+        self.drain_outbox()
+        for event_id in created:
+            try:
+                event = json.loads(
+                    (self.outbox_dir / f"{event_id}.json").read_text(encoding="utf-8")
+                )
+            except (OSError, json.JSONDecodeError):
+                return False
+            if event.get("status") != "completed":
+                return False
+        return True
+
+    def _run_bridge_op(self, operation: str, **values: Any) -> Any:
+        """Run one bridge operation via subprocess or the embedded package."""
+        if self.python_executable:
+            return self._bridge(operation, **values)
+        if not self.is_available():
+            raise RuntimeError("MemPalace sidecar is not configured")
+        from memory.mempalace_bridge import execute
+
+        return execute(
+            {"operation": operation, "palace_path": self.palace_path, **values}
+        )
+
+    def _erase_event(self, event: dict[str, Any]) -> None:
+        capabilities = self.capabilities()
+        status = capabilities.get("status")
+        if status == "unsupported":
+            raise EraseUnsupportedError(
+                "MemPalace backend does not support physical deletion"
+            )
+        if status != "supported":
+            raise RuntimeError(
+                f"MemPalace capability probe unavailable: "
+                f"{capabilities.get('reason', 'unknown')}"
+            )
+        memory_id = str(event["memory_id"])
+        sources = sorted(
+            set(event.get("source_files") or []) | set(self._transcripts_for(memory_id))
+        )
+        event["source_files"] = sources
+        result = self._run_bridge_op(
+            "erase",
+            memory_id=memory_id,
+            source_files=sources,
+        )
+        event["receipt"] = {
+            "memory_id": memory_id,
+            "scope": event.get("scope", "global"),
+            "project_id": event.get("project_id"),
+            "result_code": (result or {}).get("result_code"),
+            "deleted": int((result or {}).get("deleted") or 0),
+            "ids_digest": (result or {}).get("ids_digest"),
+            "completed_at": datetime.now(UTC).isoformat(),
+        }
+
+    def _transcripts_for(self, memory_id: str) -> list[str]:
+        """Locate verbatim inbox transcripts carrying one stable memory ID."""
+        marker = f"- memory_id: {memory_id}"
+        found: list[str] = []
+        for path in sorted(self.inbox_dir.glob("*.md")):
+            try:
+                with path.open(encoding="utf-8", errors="replace") as stream:
+                    head = stream.read(4096)
+            except OSError:
+                continue
+            if marker in head:
+                found.append(str(path.resolve()))
+        for path in sorted(self.outbox_dir.glob("*.json")):
+            try:
+                event = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if str(event.get("memory_id") or "") != str(memory_id):
+                continue
+            source = event.get("source_file")
+            if source:
+                found.append(str(source))
+        return list(dict.fromkeys(found))
+
+    @staticmethod
+    def _transcript_frontmatter(path: Path) -> dict[str, str]:
+        fields: dict[str, str] = {}
+        try:
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                head = stream.read(4096)
+        except OSError:
+            return fields
+        for line in head.splitlines():
+            match = re.match(r"^- (wing|agent|scope|project_id):\s*(.*)$", line)
+            if match:
+                fields[match.group(1)] = match.group(2).strip()
+        return fields
+
+    def _erasure_pending(self) -> bool:
+        for path in self.erasure_dir.glob("*.json"):
+            event = self._read_erasure_event(path.stem)
+            if event is None:
+                continue
+            if event.get("status") in {"pending", "processing"}:
+                return True
+            if event.get("status") == "failed" and int(
+                event.get("attempts", 0)
+            ) < self._ERASURE_MAX_ATTEMPTS:
+                return True
+        return False
+
+    def _read_erasure_event(self, event_id: str) -> dict[str, Any] | None:
+        try:
+            event = json.loads(
+                (self.erasure_dir / f"{event_id}.json").read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError):
+            return None
+        return event if isinstance(event, dict) else None
+
+    def _write_erasure_event(self, event: dict[str, Any]) -> None:
+        path = self.erasure_dir / f"{event['id']}.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(
+            json.dumps(redact_data(event), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+
     def start(self) -> None:
         """Resume pending, interrupted, and failed events after startup."""
         self._closing.clear()
         if not self.background_ingest:
             return
         queue = self.diagnostics()["queue"]
-        if queue["pending"] or queue["processing"] or queue["failed"]:
+        if (
+            queue["pending"]
+            or queue["processing"]
+            or queue["failed"]
+            or self._erasure_pending()
+        ):
             self._schedule_drain()
 
     def shutdown(self, timeout: float = 5.0) -> bool:
@@ -454,8 +828,13 @@ class MemPalaceMemory:
         """Drain events created while the worker was already active."""
         while True:
             self.drain_outbox()
+            self.drain_erasure()
             queue = self.diagnostics()["queue"]
-            if not queue["pending"] and not queue["processing"]:
+            if (
+                not queue["pending"]
+                and not queue["processing"]
+                and not self._erasure_pending()
+            ):
                 return
 
     def _write_event(self, event: dict[str, Any]) -> None:
@@ -514,8 +893,14 @@ def build_memory_manager(settings: Settings) -> MemoryManager:
         if settings.knowledge_vector_enabled
         else None
     )
+    from core.project_identities import ProjectIdentityStore
+
+    identity_store = ProjectIdentityStore(
+        Path(settings.bigbox_memory_dir) / "project_identities.sqlite"
+    )
     return MemoryManager(
         settings.bigbox_memory_dir,
         vector_memory=vector_memory,
         knowledge_index=knowledge_index,
+        identity_store=identity_store,
     )

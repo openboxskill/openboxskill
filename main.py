@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import traceback
+import asyncio
 from datetime import datetime
 from pathlib import Path
 
@@ -153,6 +154,47 @@ def run_once(
     return result
 
 
+async def run_automation_worker(settings) -> int:
+    """Claim durable due work once, using the same runtime dependencies as Web."""
+    from capabilities.manager import CapabilityManager
+    from context.message_queue import MessageQueue
+    from core.project_guidance import ProjectGuidanceLoader
+    from core.project_profiles import ProjectProfileStore
+    from core.automation_wake import WindowsAutomationWake
+    from web.runtime import RunRegistry, RuntimeContainer
+
+    manager = CapabilityManager(
+        runtime_workspace=settings.resolved_agent_workspace,
+        admin_policy_path=settings.managed_permission_policy_path,
+        managed_hook_config_paths=(
+            [settings.managed_hook_config_path]
+            if settings.managed_hook_config_path is not None
+            else None
+        ),
+    )
+    container = RuntimeContainer(
+        settings,
+        RunRegistry(),
+        capability_manager=manager,
+        message_queue=MessageQueue(),
+        project_profiles=ProjectProfileStore(
+            settings.bigbox_memory_dir / "project_profiles.sqlite"
+        ),
+        guidance_loader=ProjectGuidanceLoader(),
+        automation_wake=WindowsAutomationWake(settings.resolved_agent_workspace),
+    )
+    await container.start(background_workers=False)
+    try:
+        completed = await container.automation_scheduler.run_due()
+        if settings.goal_continuation_enabled:
+            # One bounded claim batch against the Goal database; crash recovery
+            # and duplicate OS triggers stay safe through the durable lease.
+            completed += await container.goal_continuation_worker.run_due()
+        return completed
+    finally:
+        await container.shutdown()
+
+
 def cli_approval_callback(broker: ApprovalBroker):
     """Build a synchronous, default-deny approval prompt for interactive CLI."""
 
@@ -199,16 +241,25 @@ def main() -> None:
         action="store_true",
         help="Open Bigbox in a native desktop window",
     )
+    parser.add_argument("--automation-worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     packaged_desktop = bool(getattr(sys, "frozen", False)) and not (
-        args.once or args.web or args.desktop
+        args.once or args.web or args.desktop or args.automation_worker
     )
-    if packaged_desktop:
+    packaged_worker = bool(getattr(sys, "frozen", False)) and args.automation_worker
+    if packaged_desktop or packaged_worker:
         configure_packaged_desktop_logging()
         prepare_packaged_workspace()
         logger.info("Packaged workspace prepared: cwd=%s", Path.cwd())
     settings = get_settings()
+    if args.automation_worker:
+        from desktop import acquire_background_instance
+
+        if not acquire_background_instance():
+            return
+        asyncio.run(run_automation_worker(settings))
+        return
     if args.runtime_smoke_report:
         args.runtime_smoke_report.parent.mkdir(parents=True, exist_ok=True)
         args.runtime_smoke_report.write_text(

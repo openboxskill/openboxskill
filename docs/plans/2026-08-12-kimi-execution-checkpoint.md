@@ -172,3 +172,15 @@
 - 07 增强：`open_pull_request_conflict_workspace` / `resolve_pull_request_conflict` 新增 `method="merge"|"rebase"`，rebase replay 走 `_verify_rebase_replay` fail-closed 验证（线性单父链根于精确 base OID、文件范围限于 reviewed head 变更、非冲突文件与 merge-tree 权威树逐字节一致、force-with-lease 钉住已验证远端 OID）；REST `method` 参数已开放。`tests/test_worktree_conflicts.py` 12→18 项。
 - 08 增强：`core/graph.py` 波次循环按 `dag_waiting` 每轮只 gather 非等待节点，A 完成后同波次填补已释放槽位接力 B（不突破 `subagent_max_concurrency`，handoff paused 节点不接力的测试已锁）。`tests/test_subagent_dag.py` 12→16 项。
 - 仍待用户授权（不得视为完成）：真实 GitHub 获批写入抽查（07）、真实浏览器驱动包下载 + 驱动工具注册进 Work Agent（10）、加密远程审计/策略连接器（04/09）、0.8.16 发布构建（需先提交）、`release/Bigbox-AI-Agent-0.8.2/` 旧包处置。
+
+
+## 第二轮终态更新（2026-08-13 晚）
+
+用户指示"不更新开源，其他的都继续做"。本轮完成：
+
+- 旧发布包隐私笔记清除：0.8.0/0.8.1/0.8.2 及 .diag-dist-0.8.0 各 2 条手机记录笔记全部删除（release/ 目录本就在 .gitignore 内，不影响仓库）。
+- 10 闭环：`tools/driver_payloads/`（edge_cdp_attach / windows_uia 真实 stdlib-only 载荷）+ `core/interaction_driver_packages.py` 确定性打包；双驱动经完整管线实机安装 1.0.0，真实 Edge 冒烟通过；`tools/driver_tools.py` 注册进 Work Agent（安装+指纹逐次复验门控、act 需同 run observe、敏感动作走审批、navigate 锁 origin、resume 接线恢复会话）。测试 `tests/test_interaction_driver_tools.py` 12 项。WebView2/Playwright 大包按停止条件未下载。
+- 04/09 闭环：`capabilities/org_remote.py` 加密远程连接器（X25519 一次性密钥 + HKDF + AES-256-GCM，密钥只来自配置，ACK 加密回传，白名单/幂等/上限/mark-and-retry 保留，默认关闭）；策略拉取走既有 import_envelope 路径。测试 `tests/test_org_remote_connector.py` 12 项。真实远程服务端不存在，针对可配置端点验证。
+- .gitignore 补 runtime 排除（memory/data/*.sqlite*、driver_packages/、drivers/、test-artifacts/）。
+- 本地提交 bada307（274 文件，未推送）；0.8.16 发布构建待回归绿后执行。
+- 剩余保留项：真实 GitHub 获批写入抽查（用户指示不更新开源）；真实远程组织服务端不存在。

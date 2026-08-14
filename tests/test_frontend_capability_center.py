@@ -103,7 +103,10 @@ def test_bright_shell_does_not_use_large_dark_interaction_surfaces():
 
     assert '<meta name="theme-color" content="#eaf5ef">' in html
     assert "/* Bright-surface normalization." in styles
-    assert "--bright-action:#d9eee5" in styles
+    # --bright-* tokens now live in styles.css :root (consolidated in the
+    # light-theme token cleanup); usage.css only references them.
+    tokens = (ROOT / "styles.css").read_text(encoding="utf-8")
+    assert "--bright-action:#d9eee5" in tokens
     assert ".new-task," in styles
     assert "#submit-button," in styles
     assert ".config-center-open{" in styles

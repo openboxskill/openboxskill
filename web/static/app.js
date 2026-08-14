@@ -740,6 +740,10 @@ const displayToolName = (name) => ({
   delegate_to_factory_droid: "Factory Droid 正在执行",
   delegate_to_cursor_cloud: "Cursor Cloud 正在执行",
   run_project_command: "正在运行项目命令",
+  list_workspace_files: "正在列出目录文件",
+  read_workspace_file: "正在读取工作区文件",
+  read_web_page: "正在读取网页",
+  read_tool_output: "正在读取工具输出",
 }[name] || `正在调用 ${name}`);
 
 function updateProjectIndicators() {
@@ -1963,17 +1967,47 @@ function resetWorkflow() {
     step.className = "";
     step.querySelector("b").textContent = "待命";
   });
-  ["task", "agent", "memory", "duration"].forEach((name) => {
-    $(`#detail-${name}`).textContent = "—";
+  ["task", "agent", "route", "memory", "verify", "duration"].forEach((name) => {
+    const element = $(`#detail-${name}`);
+    element.textContent = "—";
+    element.removeAttribute("title");
   });
   $("#progress-list").innerHTML = '<li class="progress-empty">等待任务开始</li>';
+  $("#plan-panel").hidden = true;
+  $("#plan-step-list").innerHTML = "";
+  $("#plan-risk").hidden = true;
   subagentProgressCards.clear();
 }
 
 function setStep(name, state) {
   const step = $(`#step-${name}`);
   step.className = state;
-  step.querySelector("b").textContent = state === "active" ? "进行中" : state === "done" ? "完成" : "待命";
+  step.querySelector("b").textContent = state === "active" ? "进行中"
+    : state === "done" ? "完成" : state === "failed" ? "失败" : "待命";
+}
+
+/* Graph nodes that all belong to the Execute stage: the workflow diagram keeps
+   Execute lit while they run instead of flickering it off and on per node. */
+const WORKFLOW_NODE_LABELS = {
+  decompose: "拆解子任务",
+  parallel_subtasks: "并行执行子任务",
+  collect_dynamic_subtasks: "汇总动态子任务",
+  subtask_prepare: "准备子任务",
+  subtask_advance: "推进子任务",
+  synthesize_evidence: "汇总证据",
+  final_response: "生成最终回复",
+  finalize: "收尾归档",
+};
+
+const workflowStepForNode = (node) =>
+  node === "manager" ? "manager" :
+  node === "router" ? "router" :
+  node === "planner" ? "plan" :
+  node === "verifier" ? "verify" : "agent";
+
+function failActiveWorkflowStep() {
+  const current = document.querySelector(".workflow li.active");
+  if (current) setStep(current.id.slice("step-".length), "failed");
 }
 
 function addProgressEntry(label, state = "active") {
@@ -1984,9 +2018,48 @@ function addProgressEntry(label, state = "active") {
   item.innerHTML = `<i></i><span></span><time>${timestamp()}</time>`;
   item.querySelector("span").textContent = label;
   list.append(item);
-  while (list.children.length > 12) list.firstElementChild.remove();
+  while (list.children.length > 60) list.firstElementChild.remove();
   item.scrollIntoView({block: "nearest"});
   return item;
+}
+
+function attachProgressDetail(item, summary) {
+  if (!summary) return;
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "progress-detail-toggle";
+  toggle.textContent = "展开详情";
+  const detail = document.createElement("div");
+  detail.className = "progress-detail";
+  detail.hidden = true;
+  detail.textContent = summary;
+  toggle.addEventListener("click", () => {
+    detail.hidden = !detail.hidden;
+    toggle.textContent = detail.hidden ? "展开详情" : "收起详情";
+  });
+  item.append(toggle, detail);
+}
+
+function renderPlanPanel(plan) {
+  const steps = plan?.steps || [];
+  const list = $("#plan-step-list");
+  list.innerHTML = "";
+  steps.forEach((text) => {
+    const item = document.createElement("li");
+    item.innerHTML = "<i></i><span></span>";
+    item.querySelector("span").textContent = text;
+    list.append(item);
+  });
+  const risk = $("#plan-risk");
+  risk.hidden = !plan?.risk_note;
+  if (plan?.risk_note) risk.textContent = `风险提示：${plan.risk_note}`;
+  $("#plan-panel").hidden = steps.length === 0 && risk.hidden;
+}
+
+function markPlanStepsDone(count) {
+  [...$("#plan-step-list").children].forEach((item, index) => {
+    item.classList.toggle("done", index < count);
+  });
 }
 
 async function controlSubagent(subagentId, action) {
@@ -2832,9 +2905,12 @@ async function runCommand(message) {
   const started = performance.now();
   let runThreadId = null;
   let activePhase = "启动工作流";
+  let activeTool = null;
+  const nodeProgress = new Map();
   const progressTicker = setInterval(() => {
     const seconds = Math.floor((performance.now() - started) / 1000);
-    elements.runState.textContent = `${activePhase} · ${seconds}s`;
+    elements.runState.textContent =
+      `${activePhase}${activeTool ? ` · ${activeTool}` : ""} · ${seconds}s`;
   }, 1000);
   try {
     const threadId = sessionStorage.getItem("bigbox-thread-id") || crypto.randomUUID();
@@ -2909,22 +2985,44 @@ async function runCommand(message) {
         if (!dataLine) continue;
         const event = JSON.parse(dataLine.slice(6));
         if (event.type === "STEP_STARTED") {
-          const step = event.stepName === "manager" ? "manager" :
-            event.stepName === "router" ? "router" :
-            event.stepName === "planner" ? "plan" :
-            event.stepName === "verifier" ? "verify" : "agent";
-          setStep(step, "active");
+          const node = event.stepName;
+          const step = workflowStepForNode(node);
+          if (step === "agent") {
+            setStep("agent", "active");
+            if (WORKFLOW_NODE_LABELS[node]) {
+              nodeProgress.set(node, addProgressEntry(WORKFLOW_NODE_LABELS[node]));
+            }
+          } else {
+            if (step === "verify") setStep("agent", "done");
+            setStep(step, "active");
+          }
         } else if (event.type === "STEP_FINISHED") {
-          const step = event.stepName === "manager" ? "manager" :
-            event.stepName === "router" ? "router" :
-            event.stepName === "planner" ? "plan" :
-            event.stepName === "verifier" ? "verify" : "agent";
-          setStep(step, "done");
+          const node = event.stepName;
+          const step = workflowStepForNode(node);
+          if (step === "agent") {
+            const entry = nodeProgress.get(node);
+            if (entry) {
+              entry.className = "done";
+              nodeProgress.delete(node);
+            }
+          } else {
+            setStep(step, "done");
+            if (node === "manager") markPlanStepsDone(1);
+            if (node === "planner") markPlanStepsDone(2);
+          }
         } else if (event.type === "CUSTOM" && event.name === "bigbox.routing") {
           $("#detail-task").textContent = event.value.task_type;
           $("#detail-agent").textContent = displayAgentName(event.value.selected_agent);
+          if (event.value.reason) {
+            const routeReason = $("#detail-route");
+            routeReason.textContent = event.value.reason;
+            routeReason.title = event.value.reason;
+          }
         } else if (event.type === "CUSTOM" && event.name === "bigbox.plan") {
           activePhase = `规划完成 · ${event.value.steps.length} 步`;
+          renderPlanPanel(event.value);
+          // 规划事件到达时理解/选路两步必然已经完成
+          markPlanStepsDone(2);
           addProgressEntry(activePhase, "done");
         } else if (event.type === "CUSTOM" && event.name === "bigbox.approval_request") {
           activePhase = `等待审批 · ${event.value.tool_name || event.value.tool}`;
@@ -2940,16 +3038,17 @@ async function runCommand(message) {
             activePhase = `第 ${value.iteration} 轮 · ${displayAgentName(value.agent)}`;
             addProgressEntry(activePhase);
           } else if (value.type === "tool_started") {
-            activePhase = displayToolName(value.tool);
-            addProgressEntry(activePhase);
+            activeTool = displayToolName(value.tool);
+            const args = (value.arguments || []).join("、");
+            addProgressEntry(args ? `${activeTool}（${args}）` : activeTool);
           } else if (value.type === "tool_finished") {
-            activePhase = value.success
-              ? `${displayToolName(value.tool).replace("正在执行", "")}已完成`
-              : `${displayToolName(value.tool).replace("正在执行", "")}失败`;
-            addProgressEntry(
-              `${activePhase} · ${(value.duration_ms / 1000).toFixed(1)}s`,
+            activeTool = null;
+            const label = displayToolName(value.tool).replace("正在执行", "");
+            const entry = addProgressEntry(
+              `${label}${value.success ? "已完成" : "失败"} · ${(value.duration_ms / 1000).toFixed(1)}s`,
               value.success ? "done" : "failed",
             );
+            attachProgressDetail(entry, value.summary);
           } else if (value.type === "permission_decision") {
             const scope = value.scope === "task" ? "当前任务" : "全局";
             const fingerprint = value.rule_sha256
@@ -2997,7 +3096,34 @@ async function runCommand(message) {
           } else if (value.type === "cancelled") {
             cancelled = true;
             activePhase = "任务已停止";
+            activeTool = null;
+            failActiveWorkflowStep();
             addProgressEntry("任务已由你停止", "failed");
+          } else if (value.type === "run_summary") {
+            activePhase = `推演完成 · ${value.status || "unknown"}`;
+            $("#detail-agent").textContent = displayAgentName(value.agent);
+            const verifyCell = $("#detail-verify");
+            verifyCell.textContent = value.verification_status || "—";
+            verifyCell.title = `迭代 ${value.iterations} 轮`;
+            setStep("agent", "done");
+            markPlanStepsDone(Number.MAX_SAFE_INTEGER);
+            addProgressEntry(
+              `推演完成 · ${value.status} · 迭代 ${value.iterations} 轮 · 验证 ${value.verification_status}`,
+              "done",
+            );
+          } else if (value.type === "run_failed") {
+            // 用户主动停止时后端也会发 run_failed("Run cancelled")，
+            // 交给 cancelled 分支表达，避免误报"执行失败"。
+            if (value.message !== "Run cancelled") {
+              activePhase = "执行失败";
+              activeTool = null;
+              failActiveWorkflowStep();
+              elements.runState.textContent = `执行失败 · ${value.error_type || "未知错误"}`;
+              addProgressEntry(
+                `执行失败 · ${value.message || value.error_type || "未知错误"}`,
+                "failed",
+              );
+            }
           }
         } else if (event.type === "CUSTOM" && event.name === "bigbox.verification") {
           activePhase = event.value.status === "complete"
@@ -3006,6 +3132,12 @@ async function runCommand(message) {
         } else if (event.type === "STATE_SNAPSHOT") {
           finalState = event.snapshot;
           renderGoal(finalState.goal);
+          if ($("#plan-panel").hidden && finalState.autonomy?.plan?.steps?.length) {
+            renderPlanPanel(finalState.autonomy.plan);
+            if (finalState.autonomy?.trace?.length) {
+              markPlanStepsDone(Number.MAX_SAFE_INTEGER);
+            }
+          }
           const contextUsed = finalState.context_stats?.used;
           $("#detail-memory").textContent = contextUsed
             ? `${finalState.memory_hits} / ${contextUsed} estimated tokens`
@@ -3063,7 +3195,7 @@ async function runCommand(message) {
     }
     addMessage("system", "ERROR", error.message);
     elements.runState.textContent = "执行失败";
-    ["manager", "router", "plan", "agent", "verify"].forEach((name) => setStep(name, ""));
+    failActiveWorkflowStep();
   } finally {
     if (streamRenderFrame !== null) {
       cancelAnimationFrame(streamRenderFrame);
@@ -3157,7 +3289,7 @@ function renderHistory() {
   const normalizedQuery = elements.search.value.trim().toLocaleLowerCase();
   if (!matches.length) {
     const searching = Boolean(elements.search.value.trim());
-    elements.historyList.innerHTML = `<p class="empty-state">${searching ? "没有匹配的任务。" : showArchivedTasks ? "没有已归档任务。" : "还没有任务。"}</p>`;
+    elements.historyList.innerHTML = `<p class="empty-state">${searching ? "未寻得相关历练。" : showArchivedTasks ? "归档卷宗空空如也。" : "尚无历练，仙路自此始。"}</p>`;
     return;
   }
   elements.historyList.innerHTML = "";
@@ -4195,6 +4327,7 @@ async function toggleCollaborationMode() {
 
 async function syncRemoteConversation() {
   if (sessionStorage.getItem("bigbox-thread-id") !== REMOTE_THREAD_ID) return;
+  if (activeRunId) return;
   await restoreThread(REMOTE_THREAD_ID, true);
 }
 
@@ -4232,6 +4365,9 @@ async function loadHistory({append = false} = {}) {
   const requestedQuery = elements.search.value.trim();
   const requestedArchived = showArchivedTasks;
   elements.historyLoadMore.disabled = true;
+  if (!append && !historyItems.length) {
+    elements.historyList.innerHTML = '<div class="history-skeleton" aria-hidden="true"><i></i><i></i><i></i></div>';
+  }
   try {
     const response = await apiFetch(historyQuery(HISTORY_PAGE_SIZE, offset, requestedQuery));
     const payload = await response.json();
@@ -4239,7 +4375,7 @@ async function loadHistory({append = false} = {}) {
     applyHistoryPage(payload, append);
   } catch {
     if (!append) {
-      elements.historyList.innerHTML = '<p class="empty-state">历史任务读取失败。</p>';
+      elements.historyList.innerHTML = '<p class="empty-state">历练卷宗读取失败，请稍后重试。</p>';
     }
   } finally {
     elements.historyLoadMore.disabled = false;
@@ -4306,7 +4442,12 @@ async function newTask() {
     if (activeRunId === staleRunId) activeRunId = null;
   }
   elements.conversation.innerHTML = `<div id="welcome" class="welcome"><span class="welcome-mark">B</span>
-    <h2>今日修行，推进何事？</h2><p>输入目标，知知会分析任务、选择 Agent，并显示执行轨迹。</p></div>`;
+    <h2>今日修行，推进何事？</h2><p class="welcome-verse">仙路漫漫，行则将至</p><p>输入目标，知知会分析任务、选择 Agent，并显示执行轨迹。</p>
+    <div class="suggestions">
+      <button type="button" data-prompt="帮我制定一个AI创业计划">制定 AI 创业计划</button>
+      <button type="button" data-prompt="分析这个项目下一阶段最重要的三个任务">分析项目优先级</button>
+      <button type="button" data-prompt="为我的产品写一份清晰的介绍">撰写产品介绍</button>
+    </div></div>`;
   $("#chat-title").textContent = "新历练";
   elements.runState.textContent = "待命";
   elements.runState.classList.remove("running");
@@ -5921,10 +6062,33 @@ document.addEventListener("keydown", (event) => {
     if (finishGreenBottleAnimation) {
       finishGreenBottleAnimation();
       elements.greenBottleAnnouncer.textContent = "已跳过动画，探查仍在继续";
-    } else {
+      return;
+    }
+    if (!elements.greenBottleMenu.hidden || !elements.greenBottleSlip.hidden) {
       setGreenBottleMenu(false);
       closeGreenBottleSlip();
+      return;
     }
+    // 面板叠层时，天机阁在最上层，先关它
+    if (elements.modelPanel.classList.contains("open")) {
+      closeModelPanel();
+      return;
+    }
+    if (elements.projectPanel.classList.contains("open")) closeProjectPanel();
+  }
+});
+document.addEventListener("keydown", (event) => {
+  const typing = event.target instanceof HTMLElement
+    && (event.target.matches("input, textarea, select") || event.target.isContentEditable);
+  if (event.key === "/" && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    elements.search.focus();
+    elements.search.select();
+    return;
+  }
+  if (event.key.toLowerCase() === "n" && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    newTask();
   }
 });
 document.addEventListener("click", (event) => {
@@ -6176,7 +6340,14 @@ elements.archivedTasksToggle.addEventListener("click", async () => {
   await loadHistory();
 });
 $("#config-center-open").addEventListener("click", () => openModelPanel("models"));
-$("#notification-center-open").addEventListener("click", () => openModelPanel("automations"));
+$("#notification-center-open").addEventListener("click", () => {
+  openModelPanel("automations");
+  const target = document.querySelector('[data-config-pane="automations"] #notification-list');
+  if (!target) return;
+  target.classList.remove("pane-flash");
+  void target.offsetWidth;
+  target.classList.add("pane-flash");
+});
 $("#model-close").addEventListener("click", closeModelPanel);
 elements.backdrop.addEventListener("click", closeModelPanel);
 elements.modelProvider.addEventListener("change", () => updateModelFields({applyDefaults:true}));

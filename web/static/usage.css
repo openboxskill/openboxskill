@@ -490,14 +490,13 @@
 }
 
 /* Main-shell components loaded after styles.css */
-.usage-provider-card{border-color:#9ebdb1;background:#f5fcf9;box-shadow:0 5px 14px #54756610}
 .usage-provider-card strong{color:#214c3c}.usage-provider-card span,.usage-provider-card small{color:#678378}
 .usage-provider-card b{color:#24775b}.usage-note{color:#5d7c70}
 .attachment-card{border-color:#91b4a6;background:#edf8f3;color:#254f40}
 .attachment-card span{color:#668378}.attachment-card i{background:#2b7d61;color:#f2fff9}
 .drop-zone{background:#d7eee5e8;color:#205c47;border-color:#388469}
-.execution-progress{max-height:245px;overflow:hidden}
-.progress-list{list-style:none;margin:0;padding:0;display:grid;gap:7px;max-height:178px;overflow:auto}
+.execution-progress{max-height:340px;overflow:hidden}
+.progress-list{list-style:none;margin:0;padding:0;display:grid;gap:7px;max-height:256px;overflow:auto}
 .progress-list li{display:grid;grid-template-columns:7px minmax(0,1fr) auto;gap:8px;align-items:start;font-size:10px;color:#54766a}
 .progress-list li i{width:6px;height:6px;margin-top:4px;border-radius:50%;background:#6e9d8d}
 .progress-list li.active i{background:#20815f;box-shadow:0 0 0 3px #2b936c22;animation:progress-pulse 1.2s infinite}
@@ -513,14 +512,8 @@
    Keep deep green for small identity marks and status dots only. Large controls,
    navigation lanes, diagnostics, and cards stay on the same pale jade scale as
    the main workspace so the product reads as one light interface. */
-:root{
-  --bright-action:#d9eee5;
-  --bright-action-hover:#c9e5da;
-  --bright-action-border:#78a795;
-  --bright-action-text:#194f3c;
-  --bright-selected:#e1f2eb;
-  --bright-surface:#f7fcfa;
-}
+/* --bright-* tokens moved to the styles.css :root token block (single source of truth);
+   the variable names are unchanged so every override below keeps working. */
 
 .new-task,
 #submit-button,
@@ -596,3 +589,52 @@
 .permission-history-toolbar>button:hover{
   border-color:#43866d;background:var(--bright-action-hover)
 }
+
+
+/* Phase-3 Tianji Pavilion polish: logical nav grouping, kaishu pane headers with
+   a cinnabar mark, decorated empty states, and auxiliary-text density fixes. */
+
+/* Nav grouping: 灵根/忆海/洞府 | 令牌/藏经阁/插件匣 | 法阵/定时/百宝囊 */
+.config-nav button[data-config-tab="permissions"],
+.config-nav button[data-config-tab="mcp"]{margin-top:17px;position:relative}
+.config-nav button[data-config-tab="permissions"]::before,
+.config-nav button[data-config-tab="mcp"]::before{
+  content:"";position:absolute;left:9px;right:9px;top:-9px;height:1px;background:#8fb2a47d
+}
+.config-nav i{flex:0 0 auto}
+.config-nav span{line-height:1.25}
+.config-nav small{font-size:10px}
+
+/* Pane headers: cinnabar underline beneath the kaishu title */
+.realm-heading>span{font-family:var(--font-display);font-size:11px;letter-spacing:.3em}
+.realm-heading h3::after{
+  content:"";display:block;width:46px;height:3px;margin-top:9px;border-radius:2px;
+  background:linear-gradient(90deg,var(--danger),#e0b8a6);opacity:.85
+}
+
+/* Empty realms: ornament + soft paper ground instead of a bare dashed box */
+.empty-realm{
+  padding:24px;border:1px dashed #9cbfb2;border-radius:6px;background:#f4fbf7a8;
+  color:#5d7f73;font-size:12px;line-height:1.6
+}
+.empty-realm::before{
+  content:"◇ ◇ ◇";display:block;margin-bottom:7px;color:#8fb3a4;font-size:10px;
+  letter-spacing:.5em;text-indent:.5em
+}
+
+/* Density: readable floor for usage ledger and progress lanes */
+.usage-note{font-size:11px}
+.usage-provider-card strong{font-size:11px}
+.usage-provider-card span,.usage-provider-card small{font-size:10px}
+.usage-provider-card b{font-size:10px}
+.usage-window-card strong,.usage-suggestion-card strong{font-size:11px}
+.usage-window-card span,.usage-window-card small,
+.usage-suggestion-card span,.usage-suggestion-card small{font-size:10px}
+.usage-window-card p,.usage-suggestion-card p{font-size:10px}
+.progress-list li{font-size:11px}
+.progress-list li time{font-size:9px}
+.subagent-progress-actions button{font-size:9px}
+.subagent-dag small{font-size:10px}
+.subagent-dag ul{font-size:11px}
+.mcp-copy span{font-size:10px}
+.mcp-copy small{font-size:10px}

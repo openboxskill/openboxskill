@@ -29,7 +29,7 @@
 
     <main class="workbench">
       <aside class="sessions-sidebar">
-        <button id="new-task" class="new-task" type="button"><span>＋</span> 新建历练</button>
+        <button id="new-task" class="new-task" type="button" title="新建历练（Ctrl+N）"><span>＋</span> 新建历练</button>
         <button id="config-center-open" class="config-center-open" type="button">
           <span>◇</span><strong>天机阁</strong><small>系统配置与能力管理</small>
         </button>
@@ -42,14 +42,14 @@
         </section>
         <label class="search-box">
           <span>⌕</span>
-          <input id="session-search" type="search" placeholder="搜索任务">
+          <input id="session-search" type="search" placeholder="搜索任务（/ 聚焦）">
         </label>
         <div class="sidebar-title"><span>项目与会话</span><span class="sidebar-title-actions">
           <button id="archived-tasks-toggle" type="button" aria-label="显示已归档任务" aria-pressed="false">归档</button>
           <button id="refresh-history" type="button">刷新</button>
         </span></div>
         <nav id="history-list" class="history-list" aria-label="历史任务">
-          <p class="empty-state">正在读取…</p>
+          <div class="history-skeleton" aria-hidden="true"><i></i><i></i><i></i></div>
         </nav>
         <button id="history-load-more" class="history-load-more" type="button" hidden>加载更多任务</button>
         <footer class="sidebar-footer">
@@ -77,6 +77,7 @@
           <div id="welcome" class="welcome">
             <span class="welcome-mark">B</span>
             <h2>今日修行，推进何事？</h2>
+            <p class="welcome-verse">仙路漫漫，行则将至</p>
             <p>输入目标，知知会分析任务、选择 Agent，并显示执行轨迹。</p>
             <div class="suggestions">
               <button type="button" data-prompt="帮我制定一个AI创业计划">制定 AI 创业计划</button>
@@ -283,6 +284,11 @@
             <li id="step-agent"><i>4</i><div><strong>Execute</strong><span>调用工具持续执行</span></div><b>待命</b></li>
             <li id="step-verify"><i>5</i><div><strong>Verify</strong><span>检查结果并自动纠错</span></div><b>待命</b></li>
           </ol>
+          <div id="plan-panel" class="plan-panel" hidden>
+            <h4 class="plan-caption">推演步骤</h4>
+            <ol id="plan-step-list" class="plan-step-list"></ol>
+            <p id="plan-risk" class="plan-risk" hidden></p>
+          </div>
         </section>
         <section class="inspector-section execution-progress">
           <h3>实时执行</h3>
@@ -295,7 +301,9 @@
           <dl class="details">
             <div><dt>任务类型</dt><dd id="detail-task">—</dd></div>
             <div><dt>执行 Agent</dt><dd id="detail-agent">—</dd></div>
+            <div><dt>路由依据</dt><dd id="detail-route">—</dd></div>
             <div><dt>记忆命中</dt><dd id="detail-memory">—</dd></div>
+            <div><dt>验证</dt><dd id="detail-verify">—</dd></div>
             <div><dt>耗时</dt><dd id="detail-duration">—</dd></div>
           </dl>
         </section>

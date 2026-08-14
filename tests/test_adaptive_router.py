@@ -107,6 +107,27 @@ def test_action_intent_guard_overrides_high_confidence_conversation_route(tmp_pa
     assert not (tmp_path / "usage.jsonl").exists()
 
 
+def test_action_intent_guard_recognizes_plain_change_word_for_ui_files(tmp_path):
+    model = FakeDecisionModel(
+        LLMRouteDecision(
+            task_type="conversation",
+            confidence=0.99,
+            reason="用户在讨论界面",
+        )
+    )
+
+    outcome = asyncio.run(
+        _router("llm", model, tmp_path).route_with_context(
+            "把挡住会话列表的项目动作弹层改掉，前端代码在两个文件里"
+        )
+    )
+
+    assert outcome.selected.task_type == "coding"
+    assert outcome.selected.agent_name == "work_agent"
+    assert outcome.fallback_reason == "action_intent_guard"
+    assert model.runnable.calls == 0
+
+
 def test_llm_mode_falls_back_below_confidence_floor(tmp_path):
     model = FakeDecisionModel(
         LLMRouteDecision(

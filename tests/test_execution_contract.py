@@ -127,6 +127,16 @@ def test_persistent_behavior_adjustment_grants_work_agent_write_tool():
     assert "write_workspace_file" in contract.allowed_tools
 
 
+def test_plain_change_ui_request_grants_write_tool():
+    contract = build_execution_contract(
+        "把挡住会话列表的项目动作弹层改掉，前端代码在两个文件里",
+        "coding",
+    )
+
+    assert "write" in contract.intents
+    assert "write_workspace_file" in contract.allowed_tools
+
+
 def test_delete_grant_is_constrained_to_exact_target():
     contract = build_execution_contract("删除 `cache/old.json`", "coding")
     grant = contract.issue_grant("run-1")

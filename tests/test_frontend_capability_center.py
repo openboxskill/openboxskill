@@ -97,6 +97,23 @@ def test_main_console_uses_bright_cultivation_shell():
     assert 'font-family:"STKaiti","KaiTi",serif' in styles
 
 
+def test_bright_shell_does_not_use_large_dark_interaction_surfaces():
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    styles = (ROOT / "usage.css").read_text(encoding="utf-8")
+
+    assert '<meta name="theme-color" content="#eaf5ef">' in html
+    assert "/* Bright-surface normalization." in styles
+    assert "--bright-action:#d9eee5" in styles
+    assert ".new-task," in styles
+    assert "#submit-button," in styles
+    assert ".config-center-open{" in styles
+    assert ".config-nav{" in styles
+    assert ".usage-window-card," in styles
+    assert ".integration-card," in styles
+    assert ".model-diagnostics{" in styles
+    assert ".switch i{border-color:#8ead9f;background:#e3f1eb}" in styles
+
+
 def test_sidebar_exposes_durable_codex_style_session_management():
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     script = (ROOT / "app.js").read_text(encoding="utf-8")

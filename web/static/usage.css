@@ -508,3 +508,91 @@
 .run-controls{display:flex;align-items:center;gap:8px}.stop-run{border:1px solid #b46a60;background:#fff5f2;color:#8a342b;padding:6px 10px;font-size:10px;cursor:pointer}
 .stop-run:hover{background:#f8ded8}.stop-run:disabled{opacity:.55;cursor:wait}
 .subagent-dag{margin:6px 0;padding:6px 10px;border:1px solid #d4e2dc;border-radius:6px;background:#f4faf7}.subagent-dag small{color:#4d7166;font-size:9px}.subagent-dag ul{list-style:none;margin:2px 0 6px;padding:0;font-size:10px;color:#26453a}.subagent-dag-node.blocked{color:#9a5b13}.subagent-dag-node.cancelled{color:#8a2f2f;text-decoration:line-through}.subagent-dag-node.complete{color:#2c6e49}
+
+/* Bright-surface normalization.
+   Keep deep green for small identity marks and status dots only. Large controls,
+   navigation lanes, diagnostics, and cards stay on the same pale jade scale as
+   the main workspace so the product reads as one light interface. */
+:root{
+  --bright-action:#d9eee5;
+  --bright-action-hover:#c9e5da;
+  --bright-action-border:#78a795;
+  --bright-action-text:#194f3c;
+  --bright-selected:#e1f2eb;
+  --bright-surface:#f7fcfa;
+}
+
+.new-task,
+#submit-button,
+.approval-actions .approve,
+.project-panel>footer button:last-child,
+.task-project-move-review-actions button:last-child,
+.composer .green-bottle-slip>footer button.primary{
+  border:1px solid var(--bright-action-border)!important;
+  background:linear-gradient(135deg,#e6f5ef,var(--bright-action))!important;
+  color:var(--bright-action-text)!important;
+  box-shadow:0 5px 14px #416d5d12!important;
+  filter:none
+}
+.new-task:hover,
+#submit-button:hover,
+.approval-actions .approve:hover,
+.project-panel>footer button:last-child:hover,
+.task-project-move-review-actions button:last-child:hover,
+.composer .green-bottle-slip>footer button.primary:hover{
+  border-color:#43866d!important;background:var(--bright-action-hover)!important;filter:none!important
+}
+.new-task span{color:#2b765b}
+
+.config-center-open{
+  border-color:#86ad9e;background:linear-gradient(135deg,#f7fffb,#dfefe8);
+  color:#204e3e;box-shadow:0 6px 16px #416d5d12
+}
+.config-center-open:hover{border-color:#43866d;background:var(--bright-selected)}
+.config-center-open>span{color:#2d7c60}.config-center-open small{color:#648277}
+
+.config-nav{
+  background:linear-gradient(180deg,#e7f3ee,#d5e9e0);border-right:1px solid #91b4a6
+}
+.config-nav button{color:#315f4f}
+.config-nav button:hover,.config-nav button.active{
+  background:#f7fffb;border-left-color:#327c61;color:#173f31;
+  box-shadow:0 5px 16px #416d5d12
+}
+.config-nav i{border-color:#7aa895;background:#edf8f3;color:#266c53}
+.config-nav button.active i{border-color:#43866d;background:#d5ebe1;color:#174d3a}
+.config-nav small{color:#6b887d}
+
+.usage-provider-card,
+.usage-window-card,
+.usage-suggestion-card,
+.integration-card,
+.model-diagnostics{
+  border-color:#9ebdb1;background:var(--bright-surface);color:#234d3d;
+  box-shadow:0 5px 14px #5475660d
+}
+.integration-card.cursor-card{border-color:#75a38f;box-shadow:inset 3px 0 #4b8e73}
+.integration-fields{border-color:#bed2ca}
+.usage-window-card strong,.usage-suggestion-card strong,.model-diagnostics strong{color:#214c3c}
+.usage-window-card span,.usage-window-card small,.usage-window-card p,
+.usage-suggestion-card span,.usage-suggestion-card small,.usage-suggestion-card p,
+.model-diagnostics span{color:#678378}
+
+.switch i{border-color:#8ead9f;background:#e3f1eb}
+.switch i::after{background:#789b8e}
+.switch input:checked+i{border-color:#4b8e73;background:#cfe8dd}
+.switch input:checked+i::after{background:#2f765c}
+
+.config-center .save-model,
+.mcp-form-actions button:last-child,
+.permission-simulator>button,
+.permission-history-toolbar>button{
+  border:1px solid var(--bright-action-border);background:var(--bright-action);
+  color:var(--bright-action-text);box-shadow:none
+}
+.config-center .save-model:hover,
+.mcp-form-actions button:last-child:hover,
+.permission-simulator>button:hover,
+.permission-history-toolbar>button:hover{
+  border-color:#43866d;background:var(--bright-action-hover)
+}

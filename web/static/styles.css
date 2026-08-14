@@ -554,13 +554,30 @@ body.green-bottle-ritual .green-bottle-trigger{filter:drop-shadow(0 0 11px #a8ff
 .withdrawn-placeholder{font-style:italic;color:#87908c}
 .sidebar-title-actions{display:flex;align-items:center;gap:7px}
 .sidebar-title-actions button[aria-pressed="true"]{color:#175f49;font-weight:700;text-decoration:underline}
-.history-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
-.history-row .history-item{min-width:0}
+.history-list{scrollbar-gutter:stable}
+.history-row{position:relative;display:block;min-width:0}
+.history-row .history-item{
+  min-width:0;display:grid;grid-template-columns:14px minmax(0,1fr);grid-template-rows:auto auto;
+  column-gap:6px;align-items:center
+}
+.history-row .history-item strong{grid-column:2;min-width:0}
+.history-row .history-item span{
+  grid-column:2;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;gap:6px
+}
+.history-row .history-item em{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-style:normal}
+.history-row .history-item time{white-space:nowrap}
 .history-row.pinned .history-item{background:#edf8f3;border-left-color:#3d8e70}
 .history-row.archived{opacity:.78}
 .history-row[draggable="true"]{cursor:grab}.history-row.dragging{opacity:.42}.history-row.drop-before::before,.history-row.drop-after::after{content:"";position:absolute;left:5px;right:5px;height:2px;background:#2f8f6b;z-index:3;pointer-events:none}.history-row.drop-before::before{top:-1px}.history-row.drop-after::after{bottom:-1px}
-.task-drag-handle{float:left;margin:-1px 5px 0 0;color:#7b9c90;font-style:normal;font-size:13px;line-height:1}.history-row:hover .task-drag-handle,.history-row:focus-within .task-drag-handle{color:#246f58}
-.session-actions{display:flex;align-items:center;gap:2px;padding-right:3px;opacity:0;pointer-events:none}
+.task-drag-handle{grid-column:1;grid-row:1/3;align-self:center;color:#7b9c90;font-style:normal;font-size:13px;line-height:1}.history-row:hover .task-drag-handle,.history-row:focus-within .task-drag-handle{color:#246f58}
+.session-actions{
+  position:absolute;right:3px;top:50%;z-index:2;transform:translateY(-50%);display:flex;
+  align-items:center;gap:2px;padding:5px 3px 5px 18px;
+  background:linear-gradient(90deg,transparent,#eff9f4 14px,#eff9f4);
+  opacity:0;pointer-events:none
+}
+.history-row .history-item.active+.session-actions,.history-row.pinned .session-actions{background:linear-gradient(90deg,transparent,#edf8f3 14px,#edf8f3)}
 .history-row:hover .session-actions,.history-row:focus-within .session-actions{opacity:1;pointer-events:auto}
 .session-actions button{min-width:25px;border:1px solid transparent;background:transparent;color:#4d7567;padding:4px 3px;font-size:10px;cursor:pointer}
 .session-actions button:hover,.session-actions button:focus{border-color:#8fb5a6;background:#f8fffb;color:#165e47;outline:none}

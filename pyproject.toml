@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bigbox-ai-agent"
-version = "0.8.18"
+version = "0.8.19"
 description = "A small, extensible personal multi-agent system."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -137,6 +137,11 @@ def test_sidebar_exposes_durable_codex_style_session_management():
     assert '.history-row.drop-before::before' in styles
     assert '.history-row.drop-after::after' in styles
     assert ".task-drag-handle" in styles
+    assert ".history-row{position:relative;display:block;min-width:0}" in styles
+    assert "grid-template-columns:14px minmax(0,1fr)" in styles
+    assert ".history-row .history-item em" in styles
+    assert "position:absolute;right:3px;top:50%;z-index:2" in styles
+    assert "scrollbar-gutter:stable" in styles
     assert 'id="task-project-move-dialog"' in html
     assert "/project-move`" in script
     assert "reviewAndMoveSessionProject(item, group.context, group.name)" in script
